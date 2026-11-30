@@ -13,7 +13,9 @@ import {
   checkEmployeeEligibility,
   getWeeklyHours,
   autoScheduleWeek,
+  normalizeAgendaPolicy,
 } from '@/lib/scheduler';
+import type { AgendaPolicy } from '@/lib/scheduler';
 import {
   ChevronRight,
   ChevronLeft,
@@ -25,9 +27,20 @@ import {
   MessageCircle,
   Trash2,
   X,
+  Sparkles,
+  Send,
+  RotateCcw,
 } from 'lucide-react';
 
 const DAY_NAMES = ['ראשון', 'שני', 'שלישי', 'רביעי', 'חמישי', 'שישי', 'שבת'];
+
+async function getAccessToken(): Promise<string> {
+  const { data, error } = await supabase.auth.getSession();
+  if (error || !data.session) {
+    throw new Error('יש להתחבר למערכת לפני הפעלת סוכן האג׳נדה.');
+  }
+  return data.session.access_token;
+}
 
 // dynamic client render
 
@@ -64,6 +77,14 @@ export default function SchedulePage() {
   const [selectedSlot, setSelectedSlot] = useState<Assignment | null>(null);
   const [publishingWhatsApp, setPublishingWhatsApp] = useState(false);
   const [busySlotIds, setBusySlotIds] = useState<string[]>([]);
+  const [sosBusySlotIds, setSosBusySlotIds] = useState<string[]>([]);
+  const [agendaSiteId, setAgendaSiteId] = useState('');
+  const [agendaText, setAgendaText] = useState('');
+  const [savingAgenda, setSavingAgenda] = useState(false);
+  const [quickEditRequest, setQuickEditRequest] = useState('');
+  const [quickEditReply, setQuickEditReply] = useState<string | null>(null);
+  const [adjustingSchedule, setAdjustingSchedule] = useState(false);
+  const [autoScheduling, setAutoScheduling] = useState(false);
 
   const weekDates = getWeekDates(weekOffset);
 
@@ -81,7 +102,14 @@ export default function SchedulePage() {
       supabase.from('constraints').select('*'),
       supabase.from('assignments').select('*'),
     ]);
-    if (sRes.data) setSites(sRes.data);
+    if (sRes.data) {
+      setSites(sRes.data);
+      setAgendaSiteId((current) =>
+        current && sRes.data.some((site) => site.id === current)
+          ? current
+          : sRes.data[0]?.id ?? ''
+      );
+    }
     if (tRes.data) setTemplates(tRes.data);
     if (eRes.data) setEmployees(eRes.data);
     if (cRes.data) setConstraints(cRes.data);
@@ -94,6 +122,87 @@ export default function SchedulePage() {
   }, [fetchAll]);
 
   const weekAssignments = assignments.filter((a) => weekDates.includes(a.date));
+  const agendaSite = sites.find((site) => site.id === agendaSiteId);
+  const activeAgendaPolicy = normalizeAgendaPolicy(agendaSite?.agenda_policy);
+
+  const handleUpdateAgenda = async () => {
+    if (!agendaSite || !agendaText.trim()) {
+      showToast('יש לבחור אתר ולתאר את אג׳נדת השיבוץ.');
+      return;
+    }
+
+    setSavingAgenda(true);
+    try {
+      const accessToken = await getAccessToken();
+      const response = await fetch('/api/ai/agenda', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${accessToken}`,
+        },
+        body: JSON.stringify({
+          action: 'parse_policy',
+          policyText: agendaText,
+          employees: employees.map((employee) => ({ id: employee.id, name: employee.full_name })),
+        }),
+      });
+      const result = await response.json();
+      if (!response.ok || !result.success || !result.policy) {
+        throw new Error(result.error || 'תרגום האג׳נדה נכשל.');
+      }
+
+      const policy: AgendaPolicy = normalizeAgendaPolicy(result.policy);
+      const { error } = await supabase
+        .from('sites')
+        .update({ agenda_policy: policy })
+        .eq('id', agendaSite.id)
+        .select('id')
+        .single();
+      if (error) throw error;
+
+      setSites((current) =>
+        current.map((site) => (site.id === agendaSite.id ? { ...site, agenda_policy: policy } : site))
+      );
+      showToast(`האג׳נדה נשמרה עבור ${agendaSite.name}.`);
+    } catch (error) {
+      showToast(
+        `עדכון האג׳נדה נכשל: ${
+          error instanceof Error ? error.message : 'אירעה שגיאה לא צפויה.'
+        }`
+      );
+    } finally {
+      setSavingAgenda(false);
+    }
+  };
+
+  const handleResetAgenda = async () => {
+    if (!agendaSite) return;
+    setSavingAgenda(true);
+    try {
+      const { error } = await supabase
+        .from('sites')
+        .update({ agenda_policy: null })
+        .eq('id', agendaSite.id)
+        .select('id')
+        .single();
+      if (error) throw error;
+      setSites((current) =>
+        current.map((site) =>
+          site.id === agendaSite.id ? { ...site, agenda_policy: null } : site
+        )
+      );
+      setAgendaText('');
+      showToast(`האג׳נדה של ${agendaSite.name} אופסה.`);
+    } catch (error) {
+      showToast(
+        `איפוס האג׳נדה נכשל: ${
+          error instanceof Error ? error.message : 'אירעה שגיאה לא צפויה.'
+        }`
+      );
+    } finally {
+      setSavingAgenda(false);
+    }
+  };
 
   const handleSeedDemo = async () => {
     const { data: existingSites } = await supabase.from('sites').select('id');
@@ -105,9 +214,9 @@ export default function SchedulePage() {
     const { data: createdSites } = await supabase
       .from('sites')
       .insert([
-        { name: 'מגדלי המשרדים - ת״א', client_name: 'קבוצת עזריאלי', required_certs: ['נשק ארגוני'], is_active: true },
-        { name: 'מרלו״ג מודיעין', client_name: 'לוגיסטיקה בע״מ', required_certs: [], is_active: true },
-        { name: 'מתחם ביטחוני - פ״ת', client_name: 'תעשיות ביטחוניות', required_certs: ['נשק ארגוני', 'סיווג'], is_active: true },
+        { name: 'מגדלי המשרדים - ת״א', client_name: 'קבוצת עזריאלי', required_certifications: ['נשק ארגוני'], required_certs: ['נשק ארגוני'], is_active: true },
+        { name: 'מרלו״ג מודיעין', client_name: 'לוגיסטיקה בע״מ', required_certifications: [], required_certs: [], is_active: true },
+        { name: 'מתחם ביטחוני - פ״ת', client_name: 'תעשיות ביטחוניות', required_certifications: ['נשק ארגוני', 'סיווג'], required_certs: ['נשק ארגוני', 'סיווג'], is_active: true },
       ])
       .select();
 
@@ -130,16 +239,16 @@ export default function SchedulePage() {
     const futureStr = future.toISOString().split('T')[0];
 
     const demoEmployees = [
-      { full_name: 'דניאל כהן', phone: '972501111111', hourly_rate: 45, max_weekly_hours: 42, certifications: ['נשק ארגוני', 'סיווג'], cert_expiry_date: futureStr, blocked_site_ids: [] },
-      { full_name: 'עומר לוי', phone: '972502222222', hourly_rate: 44, max_weekly_hours: 42, certifications: ['נשק ארגוני', 'סיווג'], cert_expiry_date: futureStr, blocked_site_ids: [s1.id] },
-      { full_name: 'איתי מזרחי', phone: '972503333333', hourly_rate: 42, max_weekly_hours: 42, certifications: ['נשק ארגוני'], cert_expiry_date: soonStr, blocked_site_ids: [] },
+      { full_name: 'דניאל כהן', phone: '972501111111', hourly_rate: 45, max_weekly_hours: 42, certifications: [{ name: 'נשק ארגוני', expires_at: futureStr }, { name: 'סיווג', expires_at: futureStr }], cert_expiry_date: futureStr, blocked_site_ids: [] },
+      { full_name: 'עומר לוי', phone: '972502222222', hourly_rate: 44, max_weekly_hours: 42, certifications: [{ name: 'נשק ארגוני', expires_at: futureStr }, { name: 'סיווג', expires_at: futureStr }], cert_expiry_date: futureStr, blocked_site_ids: [s1.id] },
+      { full_name: 'איתי מזרחי', phone: '972503333333', hourly_rate: 42, max_weekly_hours: 42, certifications: [{ name: 'נשק ארגוני', expires_at: soonStr }], cert_expiry_date: soonStr, blocked_site_ids: [] },
       { full_name: 'יובל אברהם', phone: '972504444444', hourly_rate: 40, max_weekly_hours: 42, certifications: [], cert_expiry_date: null, blocked_site_ids: [] },
-      { full_name: 'נועה פרץ', phone: '972505555555', hourly_rate: 45, max_weekly_hours: 42, certifications: ['נשק ארגוני', 'סיווג'], cert_expiry_date: futureStr, blocked_site_ids: [] },
-      { full_name: 'רועי ביטון', phone: '972506666666', hourly_rate: 41, max_weekly_hours: 42, certifications: ['נשק ארגוני'], cert_expiry_date: futureStr, blocked_site_ids: [] },
+      { full_name: 'נועה פרץ', phone: '972505555555', hourly_rate: 45, max_weekly_hours: 42, certifications: [{ name: 'נשק ארגוני', expires_at: futureStr }, { name: 'סיווג', expires_at: futureStr }], cert_expiry_date: futureStr, blocked_site_ids: [] },
+      { full_name: 'רועי ביטון', phone: '972506666666', hourly_rate: 41, max_weekly_hours: 42, certifications: [{ name: 'נשק ארגוני', expires_at: futureStr }], cert_expiry_date: futureStr, blocked_site_ids: [] },
       { full_name: 'אלון גולן', phone: '972507777777', hourly_rate: 40, max_weekly_hours: 42, certifications: [], cert_expiry_date: null, blocked_site_ids: [] },
-      { full_name: 'מאיה שפירא', phone: '972508888888', hourly_rate: 46, max_weekly_hours: 42, certifications: ['נשק ארגוני', 'סיווג'], cert_expiry_date: futureStr, blocked_site_ids: [] },
+      { full_name: 'מאיה שפירא', phone: '972508888888', hourly_rate: 46, max_weekly_hours: 42, certifications: [{ name: 'נשק ארגוני', expires_at: futureStr }, { name: 'סיווג', expires_at: futureStr }], cert_expiry_date: futureStr, blocked_site_ids: [] },
       { full_name: 'גיא חדד', phone: '972509999999', hourly_rate: 40, max_weekly_hours: 42, certifications: [], cert_expiry_date: null, blocked_site_ids: [] },
-      { full_name: 'תומר אוחיון', phone: '972521111111', hourly_rate: 43, max_weekly_hours: 42, certifications: ['נשק ארגוני'], cert_expiry_date: futureStr, blocked_site_ids: [] },
+      { full_name: 'תומר אוחיון', phone: '972521111111', hourly_rate: 43, max_weekly_hours: 42, certifications: [{ name: 'נשק ארגוני', expires_at: futureStr }], cert_expiry_date: futureStr, blocked_site_ids: [] },
     ];
 
     const { data: createdEmps } = await supabase.from('employees').insert(demoEmployees).select();
@@ -255,24 +364,152 @@ export default function SchedulePage() {
   };
 
   const handleAutoSchedule = async () => {
-    const { updates, filled, open } = autoScheduleWeek(
-      weekAssignments,
-      assignments,
-      employees,
-      sites,
-      templates,
-      constraints
-    );
+    setAutoScheduling(true);
+    try {
+      const { updates, filled, open } = autoScheduleWeek(
+        weekAssignments,
+        assignments,
+        employees,
+        sites,
+        templates,
+        constraints
+      );
+      const results = await Promise.all(
+        updates.map((update) =>
+          supabase
+            .from('assignments')
+            .update({ employee_id: update.employee_id, status: update.status })
+            .eq('id', update.id)
+            .select('id')
+            .single()
+        )
+      );
+      const failed = results.find((result) => result.error || !result.data);
+      if (failed) {
+        throw failed.error ?? new Error('חלק מהמשמרות לא עודכנו במסד הנתונים.');
+      }
 
-    for (const upd of updates) {
-      await supabase
-        .from('assignments')
-        .update({ employee_id: upd.employee_id, status: upd.status })
-        .eq('id', upd.id);
+      showToast(`שיבוץ אוטומטי הושלם: ${filled} משמרות שובצו, ${open} נותרו פתוחות.`);
+      await fetchAll();
+    } catch (error) {
+      showToast(
+        `השיבוץ האוטומטי נכשל: ${
+          error instanceof Error ? error.message : 'אירעה שגיאה לא צפויה.'
+        }`
+      );
+      await fetchAll();
+    } finally {
+      setAutoScheduling(false);
+    }
+  };
+
+  const handleQuickScheduleEdit = async () => {
+    if (!quickEditRequest.trim()) {
+      showToast('יש לתאר את השינוי המבוקש בסידור.');
+      return;
     }
 
-    showToast(`שיבוץ אוטומטי הושלם: ${filled} משמרות שובצו, ${open} נותרו פתוחות.`);
-    fetchAll();
+    setAdjustingSchedule(true);
+    setQuickEditReply(null);
+    try {
+      const scheduleForAI = weekAssignments.map((assignment) => {
+        const template = templates.find((candidate) => candidate.id === assignment.template_id);
+        const site = sites.find((candidate) => candidate.id === assignment.site_id);
+        if (!template || !site) {
+          throw new Error(`לא נמצאו פרטי אתר או תבנית עבור ${assignment.date}.`);
+        }
+        return {
+          id: assignment.id,
+          employee_id: assignment.employee_id,
+          date: assignment.date,
+          weekday: DAY_NAMES[new Date(`${assignment.date}T12:00:00.000Z`).getUTCDay()],
+          site_id: assignment.site_id,
+          site_name: site.name,
+          template_id: assignment.template_id,
+          template_name: template.name,
+          shift_type: getShiftCategory(template.start_time),
+          planned_start: assignment.planned_start,
+          planned_end: assignment.planned_end,
+        };
+      });
+      const accessToken = await getAccessToken();
+      const response = await fetch('/api/ai/agenda', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${accessToken}`,
+        },
+        body: JSON.stringify({
+          action: 'adjust_schedule',
+          requestText: quickEditRequest,
+          employees: employees.map((employee) => ({ id: employee.id, name: employee.full_name })),
+          assignments: scheduleForAI,
+          constraints: constraints
+            .filter((constraint) => weekDates.includes(constraint.date))
+            .map(({ employee_id, date, shift_type, status }) => ({
+              employee_id,
+              date,
+              shift_type,
+              status,
+            })),
+        }),
+      });
+      const result = await response.json();
+      if (!response.ok || !result.success || !Array.isArray(result.updates)) {
+        throw new Error(result.error || 'הסוכן לא הצליח להציע עדכון תקין.');
+      }
+
+      const updatedIds = new Set<string>();
+      for (const update of result.updates) {
+        if (
+          !update ||
+          typeof update.assignment_id !== 'string' ||
+          typeof update.employee_id !== 'string' ||
+          !weekAssignments.some((assignment) => assignment.id === update.assignment_id) ||
+          !employees.some((employee) => employee.id === update.employee_id) ||
+          updatedIds.has(update.assignment_id)
+        ) {
+          throw new Error('הסוכן החזיר מזהי עובד או משמרת שאינם תקינים.');
+        }
+        updatedIds.add(update.assignment_id);
+      }
+
+      const writes = await Promise.all(
+        result.updates.map((update: { assignment_id: string; employee_id: string }) =>
+          supabase
+            .from('assignments')
+            .update({ employee_id: update.employee_id, status: 'DRAFT' })
+            .eq('id', update.assignment_id)
+            .select('id')
+            .single()
+        )
+      );
+      const failedWrite = writes.find((write) => write.error || !write.data);
+      if (failedWrite) {
+        await fetchAll();
+        throw new Error(
+          `חלק מהשינויים עלולים להישמר: ${
+            failedWrite.error?.message ?? 'עדכון משמרת לא אושר במסד הנתונים.'
+          }`
+        );
+      }
+
+      setQuickEditReply(
+        typeof result.reply === 'string' ? result.reply : 'השינוי הוחל בסידור.'
+      );
+      setQuickEditRequest('');
+      showToast(`הסוכן עדכן ${result.updates.length} משמרות בסידור.`);
+      await fetchAll();
+    } catch (error) {
+      showToast(
+        `עריכת הסידור נכשלה: ${
+          error instanceof Error ? error.message : 'אירעה שגיאה לא צפויה.'
+        }`
+      );
+      await fetchAll();
+    } finally {
+      setAdjustingSchedule(false);
+    }
   };
 
   const handlePublishWeek = async () => {
@@ -342,15 +579,88 @@ export default function SchedulePage() {
   };
 
   const handleAssignEmployee = async (slotId: string, employeeId: string | null) => {
-    await supabase
+    const slot = assignments.find((assignment) => assignment.id === slotId);
+    if (!slot) {
+      showToast('המשמרת כבר אינה קיימת בלוח.');
+      return;
+    }
+
+    if (employeeId) {
+      const employee = employees.find((candidate) => candidate.id === employeeId);
+      const site = sites.find((candidate) => candidate.id === slot.site_id);
+      const template = templates.find((candidate) => candidate.id === slot.template_id);
+      if (!employee) {
+        showToast('העובד שנבחר אינו זמין לשיבוץ.');
+        return;
+      }
+      const eligibility = checkEmployeeEligibility(
+        employee,
+        site,
+        slot.planned_start,
+        slot.planned_end,
+        slot.date,
+        template ? getShiftCategory(template.start_time) : 'MORNING',
+        assignments,
+        constraints,
+        slot.id
+      );
+      if (!eligibility.eligible) {
+        showToast(eligibility.reasons.join(' • '));
+        return;
+      }
+    }
+
+    const { error } = await supabase
       .from('assignments')
       .update({
         employee_id: employeeId,
         status: employeeId ? 'DRAFT' : 'OPEN_HOLE',
       })
-      .eq('id', slotId);
+      .eq('id', slotId)
+      .select('id')
+      .single();
+    if (error) {
+      showToast(`עדכון השיבוץ נכשל: ${error.message}`);
+      return;
+    }
     setSelectedSlot(null);
-    fetchAll();
+    await fetchAll();
+  };
+
+  const handleSosBroadcast = async (slot: Assignment) => {
+    if (sosBusySlotIds.includes(slot.id)) return;
+    setSosBusySlotIds((current) => [...current, slot.id]);
+    try {
+      const {
+        data: { session },
+        error: sessionError,
+      } = await supabase.auth.getSession();
+      if (sessionError || !session) throw new Error('יש להתחבר למערכת לפני הפעלת בלת״ם.');
+
+      const response = await fetch('/api/sos/broadcast', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${session.access_token}`,
+        },
+        body: JSON.stringify({ assignment_id: slot.id }),
+      });
+      const result = await response.json();
+      if (!response.ok || !result.success) {
+        throw new Error(result.error || 'לא ניתן לשלוח בקשת בלת״ם.');
+      }
+
+      showToast(`בקשת בלת״ם נשלחה ל-${result.count} מועמדים כשירים.`);
+      await fetchAll();
+    } catch (error) {
+      showToast(
+        `שליחת בקשת הבלת״ם נכשלה: ${
+          error instanceof Error ? error.message : 'אירעה שגיאה לא צפויה.'
+        }`
+      );
+    } finally {
+      setSosBusySlotIds((current) => current.filter((id) => id !== slot.id));
+    }
   };
 
   // KPIs
@@ -439,10 +749,11 @@ export default function SchedulePage() {
           </button>
           <button
             onClick={handleAutoSchedule}
-            className="flex items-center gap-2 px-4 py-2 rounded-lg bg-blue-600 text-white hover:bg-blue-700 text-sm font-semibold shadow-sm"
+            disabled={autoScheduling || loading}
+            className="flex items-center gap-2 px-4 py-2 rounded-lg bg-blue-600 text-white hover:bg-blue-700 text-sm font-semibold shadow-sm disabled:cursor-wait disabled:opacity-50"
           >
             <Wand2 className="w-4 h-4" />
-            שבץ אוטומטית
+            {autoScheduling ? 'משבץ…' : 'שבץ אוטומטית'}
           </button>
           <button
             onClick={handlePublishWeek}
@@ -461,6 +772,89 @@ export default function SchedulePage() {
           </button>
         </div>
       </div>
+
+      <section className="space-y-4 rounded-xl border border-violet-200 bg-white p-5 shadow-sm" dir="rtl">
+        <div className="flex items-start gap-3">
+          <span className="rounded-lg bg-violet-100 p-2 text-violet-700">
+            <Sparkles className="h-5 w-5" />
+          </span>
+          <div>
+            <h2 className="font-bold text-slate-900">סוכן אג׳נדה לשיבוץ</h2>
+            <p className="mt-1 text-sm text-slate-500">
+              תאר את מדיניות השיבוץ של האתר; ה-AI יתרגם אותה לכללים שהמנוע מפעיל באופן דטרמיניסטי.
+            </p>
+          </div>
+        </div>
+
+        <div className="grid gap-4 md:grid-cols-[minmax(12rem,1fr)_2fr]">
+          <label className="text-sm font-medium text-slate-700">
+            אתר
+            <select
+              value={agendaSiteId}
+              onChange={(event) => setAgendaSiteId(event.target.value)}
+              disabled={sites.length === 0}
+              className="mt-1 block w-full rounded-lg border border-slate-300 bg-white px-3 py-2"
+            >
+              {sites.length === 0 && <option value="">אין אתרים פעילים</option>}
+              {sites.map((site) => (
+                <option key={site.id} value={site.id}>
+                  {site.name}
+                </option>
+              ))}
+            </select>
+          </label>
+          <label className="text-sm font-medium text-slate-700">
+            אג׳נדת השיבוץ
+            <textarea
+              value={agendaText}
+              onChange={(event) => setAgendaText(event.target.value)}
+              maxLength={5000}
+              rows={3}
+              placeholder="תאר את אג׳נדת השיבוץ שלך לאתר זה..."
+              className="mt-1 block w-full resize-y rounded-lg border border-slate-300 px-3 py-2 font-normal"
+            />
+          </label>
+        </div>
+
+        <div className="flex flex-wrap items-center gap-2">
+          <button
+            type="button"
+            onClick={() => void handleUpdateAgenda()}
+            disabled={!agendaSiteId || savingAgenda || !agendaText.trim()}
+            className="inline-flex items-center gap-2 rounded-lg bg-violet-700 px-4 py-2 text-sm font-semibold text-white hover:bg-violet-800 disabled:cursor-not-allowed disabled:opacity-50"
+          >
+            <Sparkles className="h-4 w-4" />
+            {savingAgenda ? 'מעדכן אג׳נדה…' : 'עדכן אג׳נדה עם AI'}
+          </button>
+          <button
+            type="button"
+            onClick={() => void handleResetAgenda()}
+            disabled={!agendaSite?.agenda_policy || savingAgenda}
+            className="inline-flex items-center gap-2 rounded-lg border border-slate-300 px-3 py-2 text-sm text-slate-700 hover:bg-slate-50 disabled:cursor-not-allowed disabled:opacity-40"
+          >
+            <RotateCcw className="h-4 w-4" />
+            איפוס
+          </button>
+        </div>
+
+        <div>
+          <p className="mb-2 text-xs font-semibold text-slate-600">כללים פעילים באתר</p>
+          {activeAgendaPolicy.tags.length > 0 ? (
+            <div className="flex flex-wrap gap-2">
+              {activeAgendaPolicy.tags.map((tag, index) => (
+                <span
+                  key={`${tag}-${index}`}
+                  className="rounded-full bg-violet-50 px-3 py-1 text-xs font-medium text-violet-800 ring-1 ring-violet-200"
+                >
+                  {tag}
+                </span>
+              ))}
+            </div>
+          ) : (
+            <p className="text-xs text-slate-400">אין כללים פעילים. מנוע השיבוץ משתמש בערכי ברירת המחדל.</p>
+          )}
+        </div>
+      </section>
 
       {/* KPIs */}
       <div className="grid grid-cols-2 md:grid-cols-4 gap-4">
@@ -556,46 +950,58 @@ export default function SchedulePage() {
                                 const isViolation = check && !check.eligible;
 
                                 return (
-                                  <div key={slot.id} className="flex items-start gap-1">
-                                    <button
-                                      onClick={() => setSelectedSlot(slot)}
-                                      title={isViolation ? check.reasons.join(' | ') : undefined}
-                                      className={`min-w-0 flex-1 text-right p-2 rounded-lg text-xs transition border ${
-                                        !emp
-                                          ? 'border-dashed border-red-400 bg-red-50/50 text-red-700 hover:bg-red-100/60'
-                                          : isViolation
-                                          ? 'border-2 border-red-600 bg-red-50 text-red-900 font-bold'
-                                          : slot.status === 'PUBLISHED'
-                                          ? 'border-emerald-300 bg-emerald-50 text-emerald-950 font-medium'
-                                          : 'border-blue-200 bg-blue-50 text-blue-950 font-medium'
-                                      }`}
-                                    >
-                                      {!emp ? (
-                                        <span>+ משמרת פתוחה</span>
-                                      ) : (
-                                        <div className="flex items-center justify-between gap-1">
-                                          <span className="truncate">{emp.full_name}</span>
-                                          {isViolation && <AlertTriangle className="w-4 h-4 text-red-600 shrink-0" />}
-                                        </div>
-                                      )}
-                                      {isViolation && (
-                                        <div className="text-[10px] text-red-600 mt-1 leading-tight">
-                                          {check.reasons[0]}
-                                        </div>
-                                      )}
-                                    </button>
-                                    {!slot.employee_id && (
+                                  <div key={slot.id} className="space-y-1">
+                                    <div className="flex items-start gap-1">
                                       <button
-                                        type="button"
-                                        onClick={() => void handleDeleteOpenSlot(slot)}
-                                        disabled={busySlotIds.includes(slot.id)}
-                                        aria-label={`מחיקת משבצת פתוחה של ${tpl.name} בתאריך ${dateStr}`}
-                                        title="מחיקת משבצת פתוחה"
-                                        className="flex h-7 w-7 shrink-0 items-center justify-center rounded-md text-slate-500 hover:bg-red-100 hover:text-red-700 disabled:opacity-40"
+                                        onClick={() => setSelectedSlot(slot)}
+                                        title={isViolation ? check.reasons.join(' | ') : undefined}
+                                        className={`min-w-0 flex-1 text-right p-2 rounded-lg text-xs transition border ${
+                                          !emp
+                                            ? 'border-dashed border-red-400 bg-red-50/50 text-red-700 hover:bg-red-100/60'
+                                            : isViolation
+                                              ? 'border-2 border-red-600 bg-red-50 text-red-900 font-bold'
+                                              : slot.status === 'PUBLISHED'
+                                                ? 'border-emerald-300 bg-emerald-50 text-emerald-950 font-medium'
+                                                : 'border-blue-200 bg-blue-50 text-blue-950 font-medium'
+                                        }`}
                                       >
-                                        ×
+                                        {!emp ? (
+                                          <span>+ משמרת פתוחה</span>
+                                        ) : (
+                                          <div className="flex items-center justify-between gap-1">
+                                            <span className="truncate">{emp.full_name}</span>
+                                            {isViolation && <AlertTriangle className="w-4 h-4 text-red-600 shrink-0" />}
+                                          </div>
+                                        )}
+                                        {isViolation && (
+                                          <div className="text-[10px] text-red-600 mt-1 leading-tight">
+                                            {check.reasons[0]}
+                                          </div>
+                                        )}
                                       </button>
-                                    )}
+                                      {!slot.employee_id && (
+                                        <button
+                                          type="button"
+                                          onClick={() => void handleDeleteOpenSlot(slot)}
+                                          disabled={busySlotIds.includes(slot.id)}
+                                          aria-label={`מחיקת משבצת פתוחה של ${tpl.name} בתאריך ${dateStr}`}
+                                          title="מחיקת משבצת פתוחה"
+                                          className="flex h-7 w-7 shrink-0 items-center justify-center rounded-md text-slate-500 hover:bg-red-100 hover:text-red-700 disabled:opacity-40"
+                                        >
+                                          ×
+                                        </button>
+                                      )}
+                                    </div>
+                                    <button
+                                      type="button"
+                                      onClick={() => void handleSosBroadcast(slot)}
+                                      disabled={sosBusySlotIds.includes(slot.id)}
+                                      className="w-full rounded-md border border-orange-200 px-2 py-1 text-[10px] font-medium text-orange-800 hover:bg-orange-50 disabled:cursor-wait disabled:opacity-50"
+                                    >
+                                      {sosBusySlotIds.includes(slot.id)
+                                        ? 'מאתר מועמדים…'
+                                        : 'מצא מחליף (בלת״ם)'}
+                                    </button>
                                   </div>
                                 );
                               })}
@@ -619,6 +1025,42 @@ export default function SchedulePage() {
           </table>
         </div>
       )}
+
+      <section className="space-y-4 rounded-xl border border-sky-200 bg-white p-5 shadow-sm" dir="rtl">
+        <div>
+          <h2 className="font-bold text-slate-900">עריכה מהירה בשיחה</h2>
+          <p className="mt-1 text-sm text-slate-500">
+            בקש שינוי בסידור בשפה חופשית. כל עדכון נבדק מול אילוצי אי-זמינות, כפילויות ומנוחה.
+          </p>
+        </div>
+        <label className="block text-sm font-medium text-slate-700">
+          מה לשנות בסידור השבועי?
+          <textarea
+            value={quickEditRequest}
+            onChange={(event) => setQuickEditRequest(event.target.value)}
+            maxLength={2000}
+            rows={2}
+            placeholder="למשל: תחליף בין יוסי לעידו בחמישי בערב"
+            className="mt-1 block w-full resize-y rounded-lg border border-slate-300 px-3 py-2 font-normal"
+          />
+        </label>
+        <div className="flex flex-wrap items-center gap-3">
+          <button
+            type="button"
+            onClick={() => void handleQuickScheduleEdit()}
+            disabled={adjustingSchedule || loading || !quickEditRequest.trim()}
+            className="inline-flex items-center gap-2 rounded-lg bg-sky-700 px-4 py-2 text-sm font-semibold text-white hover:bg-sky-800 disabled:cursor-not-allowed disabled:opacity-50"
+          >
+            <Send className="h-4 w-4" />
+            {adjustingSchedule ? 'בודק ומעדכן…' : 'שלח בקשת שינוי'}
+          </button>
+          {quickEditReply && (
+            <p role="status" className="text-sm text-slate-700">
+              {quickEditReply}
+            </p>
+          )}
+        </div>
+      </section>
 
       {/* Assignment Modal */}
       {selectedSlot && (() => {
@@ -695,13 +1137,15 @@ export default function SchedulePage() {
                     </div>
                     <button
                       onClick={() => handleAssignEmployee(selectedSlot.id, emp.id)}
-                      className={`px-3 py-1.5 rounded-lg text-xs font-semibold shrink-0 ${
+                      disabled={!check.eligible}
+                      title={!check.eligible ? check.reasons.join(' | ') : undefined}
+                      className={`px-3 py-1.5 rounded-lg text-xs font-semibold shrink-0 disabled:cursor-not-allowed disabled:opacity-50 ${
                         check.eligible
                           ? 'bg-blue-600 text-white hover:bg-blue-700'
-                          : 'bg-red-600 text-white hover:bg-red-700'
+                          : 'bg-slate-300 text-slate-600'
                       }`}
                     >
-                      {check.eligible ? 'שבץ' : 'שבץ בחריגה'}
+                      {check.eligible ? 'שבץ' : check.reasons.some((reason) => reason.includes('רישיון') || reason.includes('הסמכה')) ? 'חסר רישיון / פג תוקף' : 'לא כשיר'}
                     </button>
                   </div>
                 ))}

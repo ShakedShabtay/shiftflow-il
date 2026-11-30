@@ -1,4 +1,16 @@
 import type { Assignment } from '@/lib/scheduler';
+import {
+  getIsraeliNightHours,
+  getIsraeliRatePeriods,
+  type SpecialRateDay,
+} from '@/lib/israeli-holidays';
+
+export interface SpecialRateBreakdown {
+  reason: string;
+  hours: number;
+  rate_multiplier: number;
+  pay: number;
+}
 
 export interface PayrollShiftResult {
   assignment_id: string;
@@ -9,59 +21,16 @@ export interface PayrollShiftResult {
   regular_hours_100: number;
   overtime_hours_125: number;
   overtime_hours_150: number;
+  overtime_hours_total: number;
   shabbat_hours_150: number;
   shabbat_hours_175: number;
   shabbat_hours_200: number;
+  special_rate_breakdown: SpecialRateBreakdown[];
+  rate_reasons: string[];
   gross_pay: number;
 }
 
-interface TimeInterval {
-  start: number;
-  end: number;
-}
-
-function overlapHours(start: number, end: number, interval: TimeInterval): number {
-  return Math.max(0, Math.min(end, interval.end) - Math.max(start, interval.start)) / 3_600_000;
-}
-
-function localDayStart(timestamp: number, offsetDays: number): Date {
-  const date = new Date(timestamp);
-  date.setHours(0, 0, 0, 0);
-  date.setDate(date.getDate() + offsetDays);
-  return date;
-}
-
-function getNightIntervals(start: number, end: number): TimeInterval[] {
-  const intervals: TimeInterval[] = [];
-  for (let day = localDayStart(start, -1); day.getTime() < end; day.setDate(day.getDate() + 1)) {
-    const nightStart = new Date(day);
-    nightStart.setHours(22, 0, 0, 0);
-    const nightEnd = new Date(day);
-    nightEnd.setDate(nightEnd.getDate() + 1);
-    nightEnd.setHours(6, 0, 0, 0);
-    intervals.push({ start: nightStart.getTime(), end: nightEnd.getTime() });
-  }
-  return intervals;
-}
-
-function getShabbatIntervals(start: number, end: number): TimeInterval[] {
-  const intervals: TimeInterval[] = [];
-  for (let day = localDayStart(start, -7); day.getTime() < end; day.setDate(day.getDate() + 1)) {
-    if (day.getDay() !== 5) continue;
-
-    const shabbatStart = new Date(day);
-    shabbatStart.setHours(17, 0, 0, 0);
-    const shabbatEnd = new Date(day);
-    shabbatEnd.setDate(shabbatEnd.getDate() + 1);
-    shabbatEnd.setHours(20, 0, 0, 0);
-    intervals.push({ start: shabbatStart.getTime(), end: shabbatEnd.getTime() });
-  }
-  return intervals;
-}
-
-function sumOverlap(start: number, end: number, intervals: TimeInterval[]): number {
-  return intervals.reduce((sum, interval) => sum + overlapHours(start, end, interval), 0);
-}
+const HOUR_MS = 60 * 60 * 1000;
 
 function roundHours(value: number): number {
   return Number(value.toFixed(2));
@@ -69,7 +38,8 @@ function roundHours(value: number): number {
 
 export function calculateShiftPayroll(
   assignment: Assignment,
-  hourlyRate: number
+  hourlyRate: number,
+  specialRateDays: SpecialRateDay[] = []
 ): PayrollShiftResult {
   const startValue = assignment.actual_start || assignment.planned_start;
   const endValue = assignment.actual_end || assignment.planned_end;
@@ -83,32 +53,78 @@ export function calculateShiftPayroll(
     throw new RangeError(`Invalid hourly rate for assignment ${assignment.id}`);
   }
 
-  const totalHours = (end - start) / 3_600_000;
-  const nightHours = sumOverlap(start, end, getNightIntervals(start, end));
-  const isNightShift = nightHours >= 2;
+  const totalHours = (end - start) / HOUR_MS;
+  const isNightShift = getIsraeliNightHours(start, end) >= 2;
   const standardLimit = isNightShift ? 7 : 8;
-  const shabbatIntervals = getShabbatIntervals(start, end);
+  const regularEnd = Math.min(end, start + standardLimit * HOUR_MS);
+  const overtime125End = Math.min(end, start + (standardLimit + 2) * HOUR_MS);
+  const ratePeriods = getIsraeliRatePeriods(start, end, specialRateDays, assignment.site_id);
+  const boundaries = [
+    start,
+    end,
+    regularEnd,
+    overtime125End,
+    ...ratePeriods.flatMap((period) => [period.start, period.end]),
+  ]
+    .filter((boundary) => boundary >= start && boundary <= end)
+    .sort((a, b) => a - b)
+    .filter((boundary, index, values) => index === 0 || boundary !== values[index - 1]);
 
-  const regularEnd = Math.min(end, start + standardLimit * 3_600_000);
-  const overtime125End = Math.min(end, start + (standardLimit + 2) * 3_600_000);
-  const regularTotal = Math.max(0, (regularEnd - start) / 3_600_000);
-  const overtime125Total = Math.max(0, (overtime125End - regularEnd) / 3_600_000);
-  const overtime150Total = Math.max(0, (end - overtime125End) / 3_600_000);
+  let regular100 = 0;
+  let overtime125 = 0;
+  let overtime150 = 0;
+  let overtimeTotal = 0;
+  let shabbat150 = 0;
+  let shabbat175 = 0;
+  let shabbat200 = 0;
+  let grossPay = 0;
+  const reasonSet = new Set<string>();
+  const specialBreakdown = new Map<string, SpecialRateBreakdown>();
 
-  const shabbatRegular = sumOverlap(start, regularEnd, shabbatIntervals);
-  const shabbatOvertime125 = sumOverlap(regularEnd, overtime125End, shabbatIntervals);
-  const shabbatOvertime150 = sumOverlap(overtime125End, end, shabbatIntervals);
-  const regular100 = regularTotal - shabbatRegular;
-  const overtime125 = overtime125Total - shabbatOvertime125;
-  const overtime150 = overtime150Total - shabbatOvertime150;
+  for (let index = 0; index < boundaries.length - 1; index++) {
+    const segmentStart = boundaries[index];
+    const segmentEnd = boundaries[index + 1];
+    const hours = (segmentEnd - segmentStart) / HOUR_MS;
+    if (hours <= 0) continue;
 
-  const grossPay =
-    regular100 * hourlyRate +
-    overtime125 * hourlyRate * 1.25 +
-    overtime150 * hourlyRate * 1.5 +
-    shabbatRegular * hourlyRate * 1.5 +
-    shabbatOvertime125 * hourlyRate * 1.75 +
-    shabbatOvertime150 * hourlyRate * 2;
+    const overtimeBonus =
+      segmentStart >= overtime125End ? 0.5 : segmentStart >= regularEnd ? 0.25 : 0;
+    const ratePeriod = ratePeriods.find(
+      (period) => period.start <= segmentStart && period.end >= segmentEnd
+    );
+    const baseMultiplier = ratePeriod?.rate_multiplier ?? 1;
+    const effectiveMultiplier = baseMultiplier + overtimeBonus;
+    grossPay += hours * hourlyRate * effectiveMultiplier;
+
+    if (overtimeBonus > 0) overtimeTotal += hours;
+    for (const reason of ratePeriod?.reasons ?? []) reasonSet.add(reason);
+
+    if (baseMultiplier === 1) {
+      if (overtimeBonus === 0) regular100 += hours;
+      else if (overtimeBonus === 0.25) overtime125 += hours;
+      else overtime150 += hours;
+      continue;
+    }
+
+    if (ratePeriod?.includes_shabbat) {
+      if (overtimeBonus === 0) shabbat150 += hours;
+      else if (overtimeBonus === 0.25) shabbat175 += hours;
+      else shabbat200 += hours;
+      continue;
+    }
+
+    const reason = ratePeriod?.reasons.join(' · ') ?? '';
+    const key = `${reason}:${effectiveMultiplier}`;
+    const breakdown = specialBreakdown.get(key) ?? {
+      reason,
+      hours: 0,
+      rate_multiplier: effectiveMultiplier,
+      pay: 0,
+    };
+    breakdown.hours += hours;
+    breakdown.pay += hours * hourlyRate * effectiveMultiplier;
+    specialBreakdown.set(key, breakdown);
+  }
 
   return {
     assignment_id: assignment.id,
@@ -119,9 +135,16 @@ export function calculateShiftPayroll(
     regular_hours_100: roundHours(regular100),
     overtime_hours_125: roundHours(overtime125),
     overtime_hours_150: roundHours(overtime150),
-    shabbat_hours_150: roundHours(shabbatRegular),
-    shabbat_hours_175: roundHours(shabbatOvertime125),
-    shabbat_hours_200: roundHours(shabbatOvertime150),
+    overtime_hours_total: roundHours(overtimeTotal),
+    shabbat_hours_150: roundHours(shabbat150),
+    shabbat_hours_175: roundHours(shabbat175),
+    shabbat_hours_200: roundHours(shabbat200),
+    special_rate_breakdown: [...specialBreakdown.values()].map((breakdown) => ({
+      ...breakdown,
+      hours: roundHours(breakdown.hours),
+      pay: Number(breakdown.pay.toFixed(2)),
+    })),
+    rate_reasons: [...reasonSet],
     gross_pay: Number(grossPay.toFixed(2)),
   };
 }

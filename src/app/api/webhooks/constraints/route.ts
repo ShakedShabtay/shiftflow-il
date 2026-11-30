@@ -53,27 +53,9 @@ export async function POST(request: Request) {
     return Response.json({ success: false, reply: 'גוף הבקשה חייב להיות JSON תקין.' }, { status: 400 });
   }
 
-  if (
-    !isRecord(body) ||
-    typeof body.phone !== 'string' ||
-    !Array.isArray(body.constraints) ||
-    !body.constraints.every((item) => {
-      if (!isRecord(item)) return false;
-      return (
-        isDate(item.date) &&
-        (item.shift_type === 'MORNING' ||
-          item.shift_type === 'EVENING' ||
-          item.shift_type === 'NIGHT' ||
-          item.shift_type === 'ALL_DAY') &&
-        (item.status === undefined ||
-          item.status === 'UNAVAILABLE' ||
-          item.status === 'PREFERRED') &&
-        (item.notes === undefined || typeof item.notes === 'string')
-      );
-    })
-  ) {
+  if (!isRecord(body) || typeof body.phone !== 'string') {
     return Response.json(
-      { success: false, reply: 'פרטי האילוצים שנשלחו אינם תקינים.' },
+      { success: false, reply: 'יש לשלוח מספר טלפון תקין.' },
       { status: 400 }
     );
   }
@@ -110,6 +92,131 @@ export async function POST(request: Request) {
         reply: 'מספר הטלפון שלך לא מזוהה במערכת. פנה למנהל האתר.',
       },
       { status: 404 }
+    );
+  }
+
+  const incomingText =
+    typeof body.text === 'string'
+      ? body.text
+      : typeof body.message === 'string'
+        ? body.message
+        : '';
+  if (/(אני|לוקח|מאשר|כן)/.test(incomingText)) {
+    const { data: openRequests, error: requestsError } = await supabaseAdmin
+      .from('sos_requests')
+      .select('id, candidate_employee_ids, candidate_phones')
+      .eq('status', 'OPEN')
+      .order('created_at', { ascending: true });
+    if (requestsError) {
+      console.error('Failed to find open SOS requests:', requestsError);
+      return Response.json(
+        { success: false, reply: 'לא ניתן לבדוק בקשת בלת״ם כרגע.' },
+        { status: 500 }
+      );
+    }
+
+    const matchedRequest = (openRequests ?? []).find((sosRequest) => {
+      const candidatePhones: unknown = sosRequest.candidate_phones;
+      const candidateIds: unknown = sosRequest.candidate_employee_ids;
+      return (
+        Array.isArray(candidatePhones) &&
+        Array.isArray(candidateIds) &&
+        candidatePhones.some(
+          (candidatePhone) =>
+            typeof candidatePhone === 'string' &&
+            normalizePhone(candidatePhone).slice(-9) === phoneSuffix
+        ) &&
+        candidateIds.includes(employee.id)
+      );
+    });
+
+    if (matchedRequest) {
+      const { data: claimed, error: claimError } = await supabaseAdmin.rpc(
+        'claim_sos_request',
+        {
+          p_request_id: matchedRequest.id,
+          p_employee_id: employee.id,
+          p_phone_suffix: phoneSuffix,
+        }
+      );
+      if (claimError) {
+        console.error('Failed to claim SOS request:', claimError);
+        return Response.json(
+          { success: false, reply: 'לא ניתן לשבץ אותך למשמרת כרגע. פנה למנהל האתר.' },
+          { status: 500 }
+        );
+      }
+      if (claimed !== true) {
+        return Response.json(
+          { success: false, reply: 'המשמרת כבר נתפסה או שאינך מועמד למשמרת זו.' },
+          { status: 409 }
+        );
+      }
+
+      const candidateIds = Array.isArray(matchedRequest.candidate_employee_ids)
+        ? matchedRequest.candidate_employee_ids
+        : [];
+      const candidatePhones = Array.isArray(matchedRequest.candidate_phones)
+        ? matchedRequest.candidate_phones
+        : [];
+      const outboundUrl = process.env.N8N_OUTBOUND_WEBHOOK_URL?.trim();
+      const cancellationMessages = candidatePhones.flatMap((candidatePhone, index) => {
+        const candidateId = candidateIds[index];
+        if (
+          typeof candidatePhone !== 'string' ||
+          candidateId === employee.id
+        ) {
+          return [];
+        }
+        return [{
+          phone: candidatePhone,
+          message: 'המשמרת כבר נתפסה, תודה!',
+        }];
+      });
+
+      if (outboundUrl && cancellationMessages.length > 0) {
+        try {
+          const response = await fetch(outboundUrl, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify(cancellationMessages),
+            signal: AbortSignal.timeout(15_000),
+          });
+          if (!response.ok) throw new Error(`n8n returned HTTP ${response.status}`);
+        } catch (error) {
+          console.error('Failed to send SOS cancellation messages:', error);
+        }
+      } else if (cancellationMessages.length > 0) {
+        console.error('N8N_OUTBOUND_WEBHOOK_URL is not configured; SOS cancellations were not sent.');
+      }
+
+      return Response.json({
+        success: true,
+        reply: `שלום ${employee.full_name}, המשמרת שלך. שובצת אליה בהצלחה.`,
+      });
+    }
+  }
+
+  if (
+    !Array.isArray(body.constraints) ||
+    !body.constraints.every((item) => {
+      if (!isRecord(item)) return false;
+      return (
+        isDate(item.date) &&
+        (item.shift_type === 'MORNING' ||
+          item.shift_type === 'EVENING' ||
+          item.shift_type === 'NIGHT' ||
+          item.shift_type === 'ALL_DAY') &&
+        (item.status === undefined ||
+          item.status === 'UNAVAILABLE' ||
+          item.status === 'PREFERRED') &&
+        (item.notes === undefined || typeof item.notes === 'string')
+      );
+    })
+  ) {
+    return Response.json(
+      { success: false, reply: 'פרטי האילוצים שנשלחו אינם תקינים.' },
+      { status: 400 }
     );
   }
 

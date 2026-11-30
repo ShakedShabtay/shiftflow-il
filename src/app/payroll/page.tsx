@@ -3,6 +3,7 @@
 import { useEffect, useMemo, useState } from 'react';
 import type { Assignment, Employee, Site } from '@/lib/scheduler';
 import { calculateShiftPayroll, type PayrollShiftResult } from '@/lib/payroll';
+import type { SpecialRateDay } from '@/lib/israeli-holidays';
 import { supabase } from '@/lib/supabase';
 import {
   AlertCircle,
@@ -13,7 +14,9 @@ import {
   ChevronUp,
   Clock,
   Download,
+  Plus,
   Save,
+  Trash2,
 } from 'lucide-react';
 
 interface ActualTimeInput {
@@ -28,6 +31,13 @@ interface EmployeeSummary {
   overtimeHours: number;
   shabbatHours: number;
   grossPay: number;
+}
+
+interface SpecialRateForm {
+  date: string;
+  name: string;
+  rateMultiplier: string;
+  siteId: string;
 }
 
 function getErrorMessage(error: unknown): string {
@@ -64,6 +74,16 @@ export default function PayrollPage() {
   const [sites, setSites] = useState<Site[]>([]);
   const [employees, setEmployees] = useState<Employee[]>([]);
   const [assignments, setAssignments] = useState<Assignment[]>([]);
+  const [specialRateDays, setSpecialRateDays] = useState<SpecialRateDay[]>([]);
+  const [specialRatePanelOpen, setSpecialRatePanelOpen] = useState(false);
+  const [specialRateForm, setSpecialRateForm] = useState<SpecialRateForm>({
+    date: '',
+    name: '',
+    rateMultiplier: '1.5',
+    siteId: 'ALL',
+  });
+  const [savingSpecialRate, setSavingSpecialRate] = useState(false);
+  const [deletingSpecialRateIds, setDeletingSpecialRateIds] = useState<string[]>([]);
   const [dateRange, setDateRange] = useState({ start: '', end: '' });
   const { start: startDate, end: endDate } = dateRange;
   const [selectedSiteId, setSelectedSiteId] = useState('ALL');
@@ -100,16 +120,19 @@ export default function PayrollPage() {
       supabase.from('sites').select('*').order('name'),
       supabase.from('employees').select('*').order('full_name'),
       supabase.from('assignments').select('*').gte('date', startDate).lte('date', endDate),
+      supabase.from('special_rate_days').select('*').order('date'),
     ])
-      .then(([sitesResult, employeesResult, assignmentsResult]) => {
+      .then(([sitesResult, employeesResult, assignmentsResult, specialRateDaysResult]) => {
         if (sitesResult.error) throw sitesResult.error;
         if (employeesResult.error) throw employeesResult.error;
         if (assignmentsResult.error) throw assignmentsResult.error;
+        if (specialRateDaysResult.error) throw specialRateDaysResult.error;
         if (!active) return;
 
         setSites(sitesResult.data ?? []);
         setEmployees(employeesResult.data ?? []);
         setAssignments(assignmentsResult.data ?? []);
+        setSpecialRateDays(specialRateDaysResult.data ?? []);
       })
       .catch((error: unknown) => {
         if (!active) return;
@@ -141,10 +164,13 @@ export default function PayrollPage() {
     const payrolls = new Map<string, PayrollShiftResult>();
     for (const assignment of filteredAssignments) {
       const employee = employees.find((candidate) => candidate.id === assignment.employee_id);
-      payrolls.set(assignment.id, calculateShiftPayroll(assignment, employee?.hourly_rate ?? 42));
+      payrolls.set(
+        assignment.id,
+        calculateShiftPayroll(assignment, employee?.hourly_rate ?? 42, specialRateDays)
+      );
     }
     return payrolls;
-  }, [filteredAssignments, employees]);
+  }, [filteredAssignments, employees, specialRateDays]);
 
   const employeeSummaries = useMemo(() => {
     const summaries = new Map<string, EmployeeSummary>();
@@ -169,11 +195,7 @@ export default function PayrollPage() {
 
       summary.shifts.push(assignment);
       summary.totalHours += payroll.total_hours;
-      summary.overtimeHours +=
-        payroll.overtime_hours_125 +
-        payroll.overtime_hours_150 +
-        payroll.shabbat_hours_175 +
-        payroll.shabbat_hours_200;
+      summary.overtimeHours += payroll.overtime_hours_total;
       summary.shabbatHours +=
         payroll.shabbat_hours_150 + payroll.shabbat_hours_175 + payroll.shabbat_hours_200;
       summary.grossPay += payroll.gross_pay;
@@ -286,6 +308,64 @@ export default function PayrollPage() {
     }
   };
 
+  const handleAddSpecialRateDay = async (event: React.FormEvent<HTMLFormElement>) => {
+    event.preventDefault();
+    const date = specialRateForm.date || startDate;
+    const name = specialRateForm.name.trim();
+    const rateMultiplier = Number(specialRateForm.rateMultiplier);
+    if (!date || !name || ![1.25, 1.5, 2].includes(rateMultiplier)) {
+      showToast('יש להזין תאריך, שם ומקדם תעריף תקין.');
+      return;
+    }
+
+    setSavingSpecialRate(true);
+    try {
+      const { data, error } = await supabase
+        .from('special_rate_days')
+        .insert({
+          date,
+          name,
+          rate_multiplier: rateMultiplier,
+          site_id: specialRateForm.siteId === 'ALL' ? null : specialRateForm.siteId,
+        })
+        .select('*')
+        .single();
+      if (error) throw error;
+      if (!data) throw new Error('השרת לא החזיר את היום המיוחד שנשמר.');
+
+      setSpecialRateDays((current) =>
+        [...current, data as SpecialRateDay].sort((a, b) => a.date.localeCompare(b.date))
+      );
+      setSpecialRateForm((current) => ({ ...current, name: '', date: '' }));
+      showToast('היום המיוחד נשמר והתווסף לחישוב השכר.');
+    } catch (error) {
+      showToast(`שמירת היום המיוחד נכשלה: ${getErrorMessage(error)}`);
+    } finally {
+      setSavingSpecialRate(false);
+    }
+  };
+
+  const handleDeleteSpecialRateDay = async (specialRateDay: SpecialRateDay) => {
+    setDeletingSpecialRateIds((current) => [...current, specialRateDay.id]);
+    try {
+      const { error } = await supabase
+        .from('special_rate_days')
+        .delete()
+        .eq('id', specialRateDay.id);
+      if (error) throw error;
+      setSpecialRateDays((current) =>
+        current.filter((day) => day.id !== specialRateDay.id)
+      );
+      showToast(`היום המיוחד "${specialRateDay.name}" נמחק.`);
+    } catch (error) {
+      showToast(`מחיקת היום המיוחד נכשלה: ${getErrorMessage(error)}`);
+    } finally {
+      setDeletingSpecialRateIds((current) =>
+        current.filter((id) => id !== specialRateDay.id)
+      );
+    }
+  };
+
   const handleExportCSV = () => {
     const headers = [
       'שם עובד',
@@ -299,6 +379,7 @@ export default function PayrollPage() {
       'שבת 150%',
       'שבת 175%',
       'שבת 200%',
+      'חג / יום מיוחד',
       'שכר ברוטו (₪)',
     ];
     const rows = filteredAssignments.flatMap((assignment) => {
@@ -319,6 +400,9 @@ export default function PayrollPage() {
           payroll.shabbat_hours_150,
           payroll.shabbat_hours_175,
           payroll.shabbat_hours_200,
+          payroll.rate_reasons
+            .filter((reason) => reason.startsWith('חג:') || reason.startsWith('יום מיוחד:'))
+            .join('; '),
           payroll.gross_pay,
         ],
       ];
@@ -424,6 +508,144 @@ export default function PayrollPage() {
         </label>
       </section>
 
+      <section className="overflow-hidden rounded-xl border border-slate-200 bg-white">
+        <button
+          type="button"
+          onClick={() => setSpecialRatePanelOpen((open) => !open)}
+          aria-expanded={specialRatePanelOpen}
+          className="flex w-full items-center justify-between px-5 py-4 text-right hover:bg-slate-50"
+        >
+          <span>
+            <span className="block font-semibold text-slate-900">
+              ימים מיוחדים ותעריפים מוגברים
+            </span>
+            <span className="mt-1 block text-xs text-slate-500">
+              הוספה וניהול של תאריכים עם תעריף מיוחד
+            </span>
+          </span>
+          {specialRatePanelOpen ? (
+            <ChevronUp className="h-5 w-5 text-slate-500" />
+          ) : (
+            <ChevronDown className="h-5 w-5 text-slate-500" />
+          )}
+        </button>
+
+        {specialRatePanelOpen && (
+          <div className="space-y-5 border-t border-slate-200 p-5">
+            <form
+              onSubmit={handleAddSpecialRateDay}
+              className="grid gap-3 md:grid-cols-2 xl:grid-cols-[1fr_1.5fr_1fr_1.5fr_auto]"
+            >
+              <label className="text-xs font-medium text-slate-600">
+                תאריך
+                <input
+                  type="date"
+                  value={specialRateForm.date || startDate}
+                  onChange={(event) =>
+                    setSpecialRateForm((current) => ({ ...current, date: event.target.value }))
+                  }
+                  required
+                  className="mt-1 block w-full rounded-lg border border-slate-300 px-3 py-2 text-sm font-normal"
+                />
+              </label>
+              <label className="text-xs font-medium text-slate-600">
+                שם היום המיוחד
+                <input
+                  type="text"
+                  value={specialRateForm.name}
+                  onChange={(event) =>
+                    setSpecialRateForm((current) => ({ ...current, name: event.target.value }))
+                  }
+                  placeholder="למשל: פורים או סילבסטר"
+                  required
+                  className="mt-1 block w-full rounded-lg border border-slate-300 px-3 py-2 text-sm font-normal"
+                />
+              </label>
+              <label className="text-xs font-medium text-slate-600">
+                מקדם תעריף
+                <select
+                  value={specialRateForm.rateMultiplier}
+                  onChange={(event) =>
+                    setSpecialRateForm((current) => ({
+                      ...current,
+                      rateMultiplier: event.target.value,
+                    }))
+                  }
+                  className="mt-1 block w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm font-normal"
+                >
+                  <option value="1.25">1.25× (125%)</option>
+                  <option value="1.5">1.50× (150%)</option>
+                  <option value="2">2.00× (200%)</option>
+                </select>
+              </label>
+              <label className="text-xs font-medium text-slate-600">
+                שיוך לאתר
+                <select
+                  value={specialRateForm.siteId}
+                  onChange={(event) =>
+                    setSpecialRateForm((current) => ({ ...current, siteId: event.target.value }))
+                  }
+                  className="mt-1 block w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm font-normal"
+                >
+                  <option value="ALL">כל האתרים</option>
+                  {sites.map((site) => (
+                    <option key={site.id} value={site.id}>
+                      {site.name}
+                    </option>
+                  ))}
+                </select>
+              </label>
+              <button
+                type="submit"
+                disabled={savingSpecialRate}
+                className="mt-auto inline-flex items-center justify-center gap-2 rounded-lg bg-blue-700 px-4 py-2 text-sm font-semibold text-white hover:bg-blue-800 disabled:cursor-wait disabled:opacity-50"
+              >
+                <Plus className="h-4 w-4" />
+                {savingSpecialRate ? 'שומר…' : 'הוסף יום'}
+              </button>
+            </form>
+
+            {specialRateDays.length === 0 ? (
+              <p className="text-sm text-slate-500">אין ימים מיוחדים שהוגדרו.</p>
+            ) : (
+              <ul className="divide-y divide-slate-100">
+                {specialRateDays.map((specialRateDay) => (
+                  <li
+                    key={specialRateDay.id}
+                    className="flex flex-wrap items-center justify-between gap-3 py-3"
+                  >
+                    <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-sm">
+                      <span className="font-medium text-slate-800">
+                        {formatDate(specialRateDay.date)}
+                      </span>
+                      <span className="text-slate-700">{specialRateDay.name}</span>
+                      <span className="rounded-full bg-amber-100 px-2.5 py-1 text-xs font-semibold text-amber-800">
+                        ×{Number(specialRateDay.rate_multiplier).toFixed(2)}
+                      </span>
+                      <span className="text-xs text-slate-500">
+                        {specialRateDay.site_id
+                          ? sites.find((site) => site.id === specialRateDay.site_id)?.name ??
+                            'אתר לא זמין'
+                          : 'כל האתרים'}
+                      </span>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => void handleDeleteSpecialRateDay(specialRateDay)}
+                      disabled={deletingSpecialRateIds.includes(specialRateDay.id)}
+                      aria-label={`מחיקת יום מיוחד ${specialRateDay.name}`}
+                      className="rounded-md p-2 text-slate-400 hover:bg-red-50 hover:text-red-700 disabled:opacity-40"
+                    >
+                      <Trash2 className="h-4 w-4" />
+                    </button>
+                  </li>
+                ))}
+              </ul>
+            )}
+          </div>
+        )}
+      </section>
+
       <section className="grid gap-4 sm:grid-cols-2 xl:grid-cols-4" aria-label="מדדי שכר">
         <div className="rounded-xl border border-slate-200 bg-white p-5">
           <p className="text-sm text-slate-500">סה״כ שעות עבודה</p>
@@ -508,13 +730,14 @@ export default function PayrollPage() {
 
                   {isExpanded && (
                     <div className="overflow-x-auto border-t border-slate-100 bg-slate-50 px-4 py-4">
-                      <table className="w-full min-w-[850px] text-right text-sm">
+                      <table className="w-full min-w-[1050px] text-right text-sm">
                         <thead className="text-xs text-slate-500">
                           <tr>
                             <th className="px-3 py-2 font-medium">תאריך ואתר</th>
                             <th className="px-3 py-2 font-medium">שעות בפועל</th>
                             <th className="px-3 py-2 font-medium">100% / 125% / 150%</th>
                             <th className="px-3 py-2 font-medium">שבת 150% / 175% / 200%</th>
+                            <th className="px-3 py-2 font-medium">חג / יום מיוחד</th>
                             <th className="px-3 py-2 font-medium">ברוטו</th>
                             <th className="px-3 py-2 font-medium">שמירה</th>
                           </tr>
@@ -526,6 +749,9 @@ export default function PayrollPage() {
                             const siteName =
                               sites.find((site) => site.id === assignment.site_id)?.name ?? '—';
                             if (!payroll || !actual) return null;
+                            const premiumReasons = payroll.rate_reasons.filter(
+                              (reason) => reason.startsWith('חג:') || reason.startsWith('יום מיוחד:')
+                            );
 
                             return (
                               <tr key={assignment.id}>
@@ -534,6 +760,18 @@ export default function PayrollPage() {
                                     {formatDate(assignment.date)}
                                   </div>
                                   <div className="text-xs text-slate-500">{siteName}</div>
+                                  {premiumReasons.length > 0 && (
+                                    <div className="mt-1 flex flex-wrap gap-1">
+                                      {premiumReasons.map((reason) => (
+                                        <span
+                                          key={reason}
+                                          className="rounded-full bg-amber-100 px-2 py-0.5 text-[10px] font-semibold text-amber-800"
+                                        >
+                                          {reason}
+                                        </span>
+                                      ))}
+                                    </div>
+                                  )}
                                 </td>
                                 <td className="space-y-2 px-3 py-3">
                                   <label className="block text-xs text-slate-500">
@@ -577,6 +815,23 @@ export default function PayrollPage() {
                                   {payroll.shabbat_hours_150.toFixed(2)} /{' '}
                                   {payroll.shabbat_hours_175.toFixed(2)} /{' '}
                                   {payroll.shabbat_hours_200.toFixed(2)}
+                                </td>
+                                <td className="px-3 py-3 align-top text-slate-700">
+                                  {payroll.special_rate_breakdown.length > 0 ? (
+                                    <div className="space-y-1">
+                                      {payroll.special_rate_breakdown.map((rate) => (
+                                        <div key={`${rate.reason}:${rate.rate_multiplier}`}>
+                                          <span className="font-medium">{rate.reason}</span>
+                                          <span className="block text-xs text-slate-500">
+                                            {rate.hours.toFixed(2)} שעות · ×
+                                            {rate.rate_multiplier.toFixed(2)}
+                                          </span>
+                                        </div>
+                                      ))}
+                                    </div>
+                                  ) : (
+                                    '—'
+                                  )}
                                 </td>
                                 <td className="px-3 py-3 align-top font-semibold text-slate-800">
                                   {formatCurrency(payroll.gross_pay)}

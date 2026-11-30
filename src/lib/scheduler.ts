@@ -1,9 +1,70 @@
+export interface AgendaPolicy {
+  balanceHoursWeight: number;
+  avoidOvertimeWeight: number;
+  maxWeeklyHours: number;
+  requireVeteranNight: boolean;
+  excludedEmployeeIds: string[];
+  preferredEmployeeIds: string[];
+  tags: string[];
+}
+
+export const DEFAULT_AGENDA_POLICY: AgendaPolicy = {
+  balanceHoursWeight: 50,
+  avoidOvertimeWeight: 50,
+  maxWeeklyHours: 42,
+  requireVeteranNight: false,
+  excludedEmployeeIds: [],
+  preferredEmployeeIds: [],
+  tags: [],
+};
+
+export function normalizeAgendaPolicy(value: unknown): AgendaPolicy {
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) {
+    return { ...DEFAULT_AGENDA_POLICY };
+  }
+  const policy = value as Partial<AgendaPolicy>;
+  const weight = (candidate: unknown, fallback: number) =>
+    typeof candidate === 'number' && Number.isFinite(candidate)
+      ? Math.min(100, Math.max(0, candidate))
+      : fallback;
+  const ids = (candidate: unknown) =>
+    Array.isArray(candidate)
+      ? candidate.filter((item): item is string => typeof item === 'string')
+      : [];
+  return {
+    balanceHoursWeight: weight(policy.balanceHoursWeight, DEFAULT_AGENDA_POLICY.balanceHoursWeight),
+    avoidOvertimeWeight: weight(policy.avoidOvertimeWeight, DEFAULT_AGENDA_POLICY.avoidOvertimeWeight),
+    maxWeeklyHours:
+      typeof policy.maxWeeklyHours === 'number' && Number.isFinite(policy.maxWeeklyHours)
+        ? Math.min(168, Math.max(1, policy.maxWeeklyHours))
+        : DEFAULT_AGENDA_POLICY.maxWeeklyHours,
+    requireVeteranNight: policy.requireVeteranNight === true,
+    excludedEmployeeIds: ids(policy.excludedEmployeeIds),
+    preferredEmployeeIds: ids(policy.preferredEmployeeIds),
+    tags: Array.isArray(policy.tags)
+      ? policy.tags.filter((tag): tag is string => typeof tag === 'string')
+      : [],
+  };
+}
+
 export interface Site {
   id: string;
   name: string;
   client_name: string | null;
-  required_certs: string[];
+  required_certifications?: string[];
+  required_certs?: string[];
   is_active: boolean;
+  agenda_policy?: AgendaPolicy | null;
+  reminder_enabled?: boolean;
+  reminder_mode?: 'BEFORE_SHIFT' | 'DAY_BEFORE_FIXED';
+  reminder_offset_minutes?: 30 | 60 | 120 | 180 | 240;
+  reminder_fixed_time?: string;
+  reminder_template?: string;
+}
+
+export interface EmployeeCertification {
+  name: string;
+  expires_at: string | null;
 }
 
 export interface ShiftTemplate {
@@ -23,10 +84,11 @@ export interface Employee {
   phone: string;
   hourly_rate: number;
   max_weekly_hours: number;
-  certifications: string[];
+  certifications: EmployeeCertification[];
   cert_expiry_date: string | null;
   blocked_site_ids: string[];
   is_active: boolean;
+  is_veteran?: boolean;
 }
 
 export interface Constraint {
@@ -83,6 +145,38 @@ export interface EligibilityResult {
   hasRestOrOverlapIssue: boolean;
 }
 
+export function getCertificationIssues(
+  employee: Employee,
+  site: Site | undefined,
+  shiftDate: string
+): string[] {
+  if (!site) return [];
+  const requiredCertifications =
+    site.required_certifications ?? site.required_certs ?? [];
+  const missing: string[] = [];
+  const expired: string[] = [];
+
+  for (const requiredName of requiredCertifications) {
+    const certification = employee.certifications?.find(
+      (item) => Boolean(item) && typeof item.name === 'string' && item.name.trim() === requiredName
+    );
+    if (!certification) {
+      missing.push(requiredName);
+    } else if (!certification.expires_at || certification.expires_at <= shiftDate) {
+      expired.push(requiredName);
+    }
+  }
+
+  const issues: string[] = [];
+  if (missing.length > 0) {
+    issues.push(`חסר רישיון / הסמכה: ${missing.join(', ')}`);
+  }
+  if (expired.length > 0) {
+    issues.push(`רישיון / הסמכה פג תוקף או חסר תאריך תפוגה: ${expired.join(', ')}`);
+  }
+  return issues;
+}
+
 export function checkEmployeeEligibility(
   emp: Employee,
   site: Site | undefined,
@@ -105,16 +199,7 @@ export function checkEmployeeEligibility(
     reasons.push('פסול מלעבוד באתר זה');
   }
 
-  if (site && site.required_certs && site.required_certs.length > 0) {
-    const empCerts = emp.certifications || [];
-    const missing = site.required_certs.filter((c) => !empCerts.includes(c));
-    if (missing.length > 0) {
-      reasons.push(`חסרה הסמכה: ${missing.join(', ')}`);
-    }
-    if (emp.cert_expiry_date && emp.cert_expiry_date < targetDate) {
-      reasons.push('תוקף הסמכה/רישיון פג');
-    }
-  }
+  reasons.push(...getCertificationIssues(emp, site, targetDate));
 
   const blockingConstraint = allConstraints.find(
     (c) =>
@@ -199,9 +284,20 @@ export function autoScheduleWeek(
     const tpl = templates.find((t) => t.id === slot.template_id);
     const category = tpl ? getShiftCategory(tpl.start_time) : 'MORNING';
     const shiftDuration = (new Date(slot.planned_end).getTime() - new Date(slot.planned_start).getTime()) / (1000 * 60 * 60);
+    const policy = normalizeAgendaPolicy(site?.agenda_policy);
 
     const weekIds = new Set(weekAssignments.map((w) => w.id));
     const currentWeekState = workingAll.filter((a) => weekIds.has(a.id));
+    const veteranAlreadyAssignedToShift = category === 'NIGHT' && workingAll.some((assignment) => {
+      const employee = employees.find((candidate) => candidate.id === assignment.employee_id);
+      return (
+        assignment.date === slot.date &&
+        assignment.template_id === slot.template_id &&
+        employee?.is_veteran === true
+      );
+    });
+    const requiresVeteran =
+      policy.requireVeteranNight && category === 'NIGHT' && !veteranAlreadyAssignedToShift;
 
     const candidates = employees
       .map((emp) => {
@@ -231,23 +327,41 @@ export function autoScheduleWeek(
             assignment.date === slot.date &&
             assignment.template_id === slot.template_id
         );
-        return { emp, check, currentHours, isPreferred, alreadyAssignedToTemplate };
+        const preferredByPolicy = policy.preferredEmployeeIds.includes(emp.id);
+        const weeklyLimit = Math.min(
+          policy.maxWeeklyHours || 42,
+          emp.max_weekly_hours || 42
+        );
+        const projectedHours = currentHours + shiftDuration;
+        const overtimeHours = Math.max(0, projectedHours - weeklyLimit);
+        const balanceScore =
+          policy.balanceHoursWeight *
+          (1 - Math.min(currentHours, weeklyLimit) / Math.max(weeklyLimit, 1));
+        const overtimePenalty =
+          (policy.avoidOvertimeWeight * overtimeHours) / Math.max(shiftDuration, 1);
+        const preferenceBonus = isPreferred || preferredByPolicy ? 25 : 0;
+        const veteranBonus = requiresVeteran && emp.is_veteran === true ? 1000 : 0;
+        return {
+          emp,
+          check,
+          alreadyAssignedToTemplate,
+          score: balanceScore - overtimePenalty + preferenceBonus + veteranBonus,
+        };
       })
-      .filter((candidate) => candidate.check.eligible && !candidate.alreadyAssignedToTemplate);
+      .filter(
+        (candidate) =>
+          candidate.check.eligible &&
+          !candidate.alreadyAssignedToTemplate &&
+          !policy.excludedEmployeeIds.includes(candidate.emp.id) &&
+          (!requiresVeteran || candidate.emp.is_veteran === true)
+      );
 
     if (candidates.length === 0) {
       open++;
       continue;
     }
 
-    candidates.sort((a, b) => {
-      const aUnderCap = a.currentHours + shiftDuration <= (a.emp.max_weekly_hours || 42) ? 0 : 1;
-      const bUnderCap = b.currentHours + shiftDuration <= (b.emp.max_weekly_hours || 42) ? 0 : 1;
-      if (aUnderCap !== bUnderCap) return aUnderCap - bUnderCap;
-      if (a.currentHours !== b.currentHours) return a.currentHours - b.currentHours;
-      if (a.isPreferred !== b.isPreferred) return a.isPreferred ? -1 : 1;
-      return 0;
-    });
+    candidates.sort((a, b) => b.score - a.score || a.emp.id.localeCompare(b.emp.id));
 
     const chosen = candidates[0].emp;
     slot.employee_id = chosen.id;
