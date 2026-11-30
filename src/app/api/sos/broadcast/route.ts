@@ -37,16 +37,24 @@ function getWeekBounds(date: string): { start: string; end: string } {
   };
 }
 
-async function authenticate(request: Request): Promise<boolean> {
-  const accessToken = request.headers.get('authorization')?.match(/^Bearer\s+(.+)$/i)?.[1];
-  if (!accessToken) return false;
-  const { data, error } = await supabaseAdmin.auth.getUser(accessToken);
-  return !error && Boolean(data.user);
-}
-
 export async function POST(request: Request) {
-  if (!(await authenticate(request))) {
-    return Response.json({ success: false, error: 'יש להתחבר למערכת כדי להפעיל בלת״ם.' }, { status: 401 });
+  const authorization = request.headers.get('authorization');
+  const token = authorization?.replace(/^Bearer\s+/i, '').trim();
+  if (!token) {
+    return Response.json(
+      { success: false, error: 'יש להתחבר למערכת כדי להפעיל בלת״ם' },
+      { status: 401 }
+    );
+  }
+  const {
+    data: { user },
+    error,
+  } = await supabaseAdmin.auth.getUser(token);
+  if (error || !user) {
+    return Response.json(
+      { success: false, error: 'יש להתחבר למערכת כדי להפעיל בלת״ם' },
+      { status: 401 }
+    );
   }
 
   const webhookUrl = process.env.N8N_OUTBOUND_WEBHOOK_URL?.trim();

@@ -633,9 +633,11 @@ export default function SchedulePage() {
     try {
       const {
         data: { session },
-        error: sessionError,
       } = await supabase.auth.getSession();
-      if (sessionError || !session) throw new Error('יש להתחבר למערכת לפני הפעלת בלת״ם.');
+      if (!session?.access_token) {
+        showToast('יש להתחבר מחדש למערכת');
+        return;
+      }
 
       const response = await fetch('/api/sos/broadcast', {
         method: 'POST',
