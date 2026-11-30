@@ -63,6 +63,7 @@ export default function SchedulePage() {
   const [toast, setToast] = useState<string | null>(null);
   const [selectedSlot, setSelectedSlot] = useState<Assignment | null>(null);
   const [publishingWhatsApp, setPublishingWhatsApp] = useState(false);
+  const [busySlotIds, setBusySlotIds] = useState<string[]>([]);
 
   const weekDates = getWeekDates(weekOffset);
 
@@ -191,6 +192,66 @@ export default function SchedulePage() {
     await supabase.from('assignments').insert(newRows);
     showToast(`נוצרו ${newRows.length} משבצות משמרת לשבוע הנבחר.`);
     fetchAll();
+  };
+
+  const handleAddExtraSlot = async (template: ShiftTemplate, date: string) => {
+    const actionId = `${template.id}:${date}`;
+    if (busySlotIds.includes(actionId)) return;
+
+    setBusySlotIds((current) => [...current, actionId]);
+    try {
+      const { planned_start, planned_end } = buildShiftTimestamps(
+        date,
+        template.start_time,
+        template.end_time
+      );
+      const { error } = await supabase.from('assignments').insert({
+        site_id: template.site_id,
+        template_id: template.id,
+        employee_id: null,
+        date,
+        planned_start,
+        planned_end,
+        status: 'OPEN_HOLE',
+      });
+      if (error) throw error;
+
+      showToast('נוסף תקן פתוח לתאריך ולתבנית שנבחרו.');
+      await fetchAll();
+    } catch (error) {
+      showToast(
+        `הוספת התקן נכשלה: ${error instanceof Error ? error.message : 'אירעה שגיאה לא צפויה.'}`
+      );
+    } finally {
+      setBusySlotIds((current) => current.filter((id) => id !== actionId));
+    }
+  };
+
+  const handleDeleteOpenSlot = async (slot: Assignment) => {
+    if (slot.employee_id || busySlotIds.includes(slot.id)) return;
+
+    setBusySlotIds((current) => [...current, slot.id]);
+    try {
+      const { data, error } = await supabase
+        .from('assignments')
+        .delete()
+        .eq('id', slot.id)
+        .is('employee_id', null)
+        .select('id');
+      if (error) throw error;
+      if (!data?.length) {
+        showToast('המשבצת כבר אינה פתוחה ולא נמחקה.');
+      } else {
+        showToast('המשבצת הפתוחה נמחקה.');
+      }
+      await fetchAll();
+    } catch (error) {
+      showToast(
+        `מחיקת המשבצת נכשלה: ${error instanceof Error ? error.message : 'אירעה שגיאה לא צפויה.'}`
+      );
+    } finally {
+      setBusySlotIds((current) => current.filter((id) => id !== slot.id));
+    }
   };
 
   const handleAutoSchedule = async () => {
@@ -458,10 +519,13 @@ export default function SchedulePage() {
                         <td key={dateStr} className="p-2 border-l border-slate-200 align-top min-w-[130px]">
                           {!isActiveDay ? (
                             <div className="text-center text-xs text-slate-300 py-4">—</div>
-                          ) : cellSlots.length === 0 ? (
-                            <div className="text-center text-[11px] text-slate-400 py-3">לא יוצרו משמרות</div>
                           ) : (
                             <div className="space-y-1.5">
+                              {cellSlots.length === 0 && (
+                                <div className="text-center text-[11px] text-slate-400 py-2">
+                                  לא יוצרו משמרות
+                                </div>
+                              )}
                               {cellSlots.map((slot) => {
                                 const emp = employees.find((e) => e.id === slot.employee_id);
                                 const check = emp
@@ -481,36 +545,57 @@ export default function SchedulePage() {
                                 const isViolation = check && !check.eligible;
 
                                 return (
-                                  <button
-                                    key={slot.id}
-                                    onClick={() => setSelectedSlot(slot)}
-                                    title={isViolation ? check.reasons.join(' | ') : undefined}
-                                    className={`w-full text-right p-2 rounded-lg text-xs transition border ${
-                                      !emp
-                                        ? 'border-dashed border-red-400 bg-red-50/50 text-red-700 hover:bg-red-100/60'
-                                        : isViolation
-                                        ? 'border-2 border-red-600 bg-red-50 text-red-900 font-bold'
-                                        : slot.status === 'PUBLISHED'
-                                        ? 'border-emerald-300 bg-emerald-50 text-emerald-950 font-medium'
-                                        : 'border-blue-200 bg-blue-50 text-blue-950 font-medium'
-                                    }`}
-                                  >
-                                    {!emp ? (
-                                      <span>+ משמרת פתוחה</span>
-                                    ) : (
-                                      <div className="flex items-center justify-between gap-1">
-                                        <span className="truncate">{emp.full_name}</span>
-                                        {isViolation && <AlertTriangle className="w-4 h-4 text-red-600 shrink-0" />}
-                                      </div>
+                                  <div key={slot.id} className="flex items-start gap-1">
+                                    <button
+                                      onClick={() => setSelectedSlot(slot)}
+                                      title={isViolation ? check.reasons.join(' | ') : undefined}
+                                      className={`min-w-0 flex-1 text-right p-2 rounded-lg text-xs transition border ${
+                                        !emp
+                                          ? 'border-dashed border-red-400 bg-red-50/50 text-red-700 hover:bg-red-100/60'
+                                          : isViolation
+                                          ? 'border-2 border-red-600 bg-red-50 text-red-900 font-bold'
+                                          : slot.status === 'PUBLISHED'
+                                          ? 'border-emerald-300 bg-emerald-50 text-emerald-950 font-medium'
+                                          : 'border-blue-200 bg-blue-50 text-blue-950 font-medium'
+                                      }`}
+                                    >
+                                      {!emp ? (
+                                        <span>+ משמרת פתוחה</span>
+                                      ) : (
+                                        <div className="flex items-center justify-between gap-1">
+                                          <span className="truncate">{emp.full_name}</span>
+                                          {isViolation && <AlertTriangle className="w-4 h-4 text-red-600 shrink-0" />}
+                                        </div>
+                                      )}
+                                      {isViolation && (
+                                        <div className="text-[10px] text-red-600 mt-1 leading-tight">
+                                          {check.reasons[0]}
+                                        </div>
+                                      )}
+                                    </button>
+                                    {!slot.employee_id && (
+                                      <button
+                                        type="button"
+                                        onClick={() => void handleDeleteOpenSlot(slot)}
+                                        disabled={busySlotIds.includes(slot.id)}
+                                        aria-label={`מחיקת משבצת פתוחה של ${tpl.name} בתאריך ${dateStr}`}
+                                        title="מחיקת משבצת פתוחה"
+                                        className="flex h-7 w-7 shrink-0 items-center justify-center rounded-md text-slate-500 hover:bg-red-100 hover:text-red-700 disabled:opacity-40"
+                                      >
+                                        ×
+                                      </button>
                                     )}
-                                    {isViolation && (
-                                      <div className="text-[10px] text-red-600 mt-1 leading-tight">
-                                        {check.reasons[0]}
-                                      </div>
-                                    )}
-                                  </button>
+                                  </div>
                                 );
                               })}
+                              <button
+                                type="button"
+                                onClick={() => void handleAddExtraSlot(tpl, dateStr)}
+                                disabled={busySlotIds.includes(`${tpl.id}:${dateStr}`)}
+                                className="w-full rounded-md border border-dashed border-blue-300 px-2 py-1.5 text-[11px] font-medium text-blue-700 hover:bg-blue-50 disabled:cursor-wait disabled:opacity-50"
+                              >
+                                + הוסף תקן
+                              </button>
                             </div>
                           )}
                         </td>

@@ -224,9 +224,16 @@ export function autoScheduleWeek(
             c.status === 'PREFERRED' &&
             (c.shift_type === 'ALL_DAY' || c.shift_type === category)
         );
-        return { emp, check, currentHours, isPreferred };
+        const alreadyAssignedToTemplate = currentWeekState.some(
+          (assignment) =>
+            assignment.id !== slot.id &&
+            assignment.employee_id === emp.id &&
+            assignment.date === slot.date &&
+            assignment.template_id === slot.template_id
+        );
+        return { emp, check, currentHours, isPreferred, alreadyAssignedToTemplate };
       })
-      .filter((c) => c.check.eligible);
+      .filter((candidate) => candidate.check.eligible && !candidate.alreadyAssignedToTemplate);
 
     if (candidates.length === 0) {
       open++;

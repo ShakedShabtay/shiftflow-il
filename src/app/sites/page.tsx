@@ -3,7 +3,7 @@
 import { useEffect, useState } from 'react';
 import { supabase } from '@/lib/supabase';
 import { Site, ShiftTemplate } from '@/lib/scheduler';
-import { Plus, Trash2 } from 'lucide-react';
+import { Minus, Plus, Trash2 } from 'lucide-react';
 
 export default function SitesPage() {
   const [sites, setSites] = useState<Site[]>([]);
@@ -17,6 +17,8 @@ export default function SitesPage() {
   const [startTime, setStartTime] = useState('07:00');
   const [endTime, setEndTime] = useState('15:00');
   const [headcount, setHeadcount] = useState('1');
+  const [savingHeadcountIds, setSavingHeadcountIds] = useState<string[]>([]);
+  const [headcountError, setHeadcountError] = useState<string | null>(null);
 
   const load = async () => {
     const [sRes, tRes] = await Promise.all([
@@ -73,9 +75,46 @@ export default function SitesPage() {
     load();
   };
 
+  const updateHeadcount = async (templateId: string, change: -1 | 1) => {
+    const template = templates.find((item) => item.id === templateId);
+    if (!template || savingHeadcountIds.includes(templateId)) return;
+
+    const requiredHeadcount = Math.max(1, template.required_headcount + change);
+    if (requiredHeadcount === template.required_headcount) return;
+
+    setSavingHeadcountIds((current) => [...current, templateId]);
+    setHeadcountError(null);
+    try {
+      const { error } = await supabase
+        .from('shift_templates')
+        .update({ required_headcount: requiredHeadcount })
+        .eq('id', templateId);
+      if (error) throw error;
+
+      setTemplates((current) =>
+        current.map((item) =>
+          item.id === templateId ? { ...item, required_headcount: requiredHeadcount } : item
+        )
+      );
+    } catch (error) {
+      setHeadcountError(
+        `עדכון תקן העובדים נכשל: ${
+          error instanceof Error ? error.message : 'אירעה שגיאה לא צפויה.'
+        }`
+      );
+    } finally {
+      setSavingHeadcountIds((current) => current.filter((id) => id !== templateId));
+    }
+  };
+
   return (
     <div className="space-y-6 max-w-5xl">
       <h2 className="text-2xl font-bold">אתרים ותבניות משמרת</h2>
+      {headcountError && (
+        <p role="alert" className="rounded-lg border border-red-200 bg-red-50 px-4 py-3 text-sm text-red-800">
+          {headcountError}
+        </p>
+      )}
 
       <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
         <form onSubmit={handleAddSite} className="bg-white p-5 rounded-xl border border-slate-200 space-y-3">
@@ -186,11 +225,37 @@ export default function SitesPage() {
               {templates
                 .filter((t) => t.site_id === site.id)
                 .map((t) => (
-                  <div key={t.id} className="p-3 bg-slate-50 rounded-lg border text-xs flex justify-between items-center">
-                    <div>
+                  <div key={t.id} className="p-3 bg-slate-50 rounded-lg border text-xs flex justify-between items-center gap-3">
+                    <div className="min-w-0">
                       <div className="font-semibold">{t.name}</div>
-                      <div className="text-slate-500">
-                        {t.start_time.slice(0, 5)}–{t.end_time.slice(0, 5)} ({t.duration_hours} ש׳) • תקן: {t.required_headcount}
+                      <div className="text-slate-500 mt-1">
+                        {t.start_time.slice(0, 5)}–{t.end_time.slice(0, 5)} ({t.duration_hours} ש׳)
+                      </div>
+                      <div className="mt-2 flex items-center gap-2">
+                        <span className="text-slate-600">תקן עובדים</span>
+                        <div className="inline-flex items-center gap-1 rounded-md border border-slate-200 bg-white p-0.5">
+                          <button
+                            type="button"
+                            onClick={() => void updateHeadcount(t.id, -1)}
+                            disabled={t.required_headcount <= 1 || savingHeadcountIds.includes(t.id)}
+                            aria-label={`הפחתת תקן עובדים עבור ${t.name}`}
+                            className="rounded p-1 text-slate-600 hover:bg-slate-100 disabled:cursor-not-allowed disabled:opacity-40"
+                          >
+                            <Minus className="h-3.5 w-3.5" />
+                          </button>
+                          <span className="min-w-5 text-center font-semibold text-slate-900">
+                            {t.required_headcount}
+                          </span>
+                          <button
+                            type="button"
+                            onClick={() => void updateHeadcount(t.id, 1)}
+                            disabled={savingHeadcountIds.includes(t.id)}
+                            aria-label={`הגדלת תקן עובדים עבור ${t.name}`}
+                            className="rounded p-1 text-slate-600 hover:bg-slate-100 disabled:cursor-wait disabled:opacity-40"
+                          >
+                            <Plus className="h-3.5 w-3.5" />
+                          </button>
+                        </div>
                       </div>
                     </div>
                     <button
