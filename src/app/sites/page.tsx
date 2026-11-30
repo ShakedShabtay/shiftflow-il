@@ -1,0 +1,213 @@
+'use client';
+
+import { useEffect, useState } from 'react';
+import { supabase } from '@/lib/supabase';
+import { Site, ShiftTemplate } from '@/lib/scheduler';
+import { Plus, Trash2 } from 'lucide-react';
+
+export default function SitesPage() {
+  const [sites, setSites] = useState<Site[]>([]);
+  const [templates, setTemplates] = useState<ShiftTemplate[]>([]);
+  const [siteName, setSiteName] = useState('');
+  const [clientName, setClientName] = useState('');
+  const [reqCerts, setReqCerts] = useState('');
+
+  const [tplSiteId, setTplSiteId] = useState('');
+  const [tplName, setTplName] = useState('');
+  const [startTime, setStartTime] = useState('07:00');
+  const [endTime, setEndTime] = useState('15:00');
+  const [headcount, setHeadcount] = useState('1');
+
+  const load = async () => {
+    const [sRes, tRes] = await Promise.all([
+      supabase.from('sites').select('*'),
+      supabase.from('shift_templates').select('*'),
+    ]);
+    if (sRes.data) {
+      setSites(sRes.data);
+      if (sRes.data.length > 0 && !tplSiteId) setTplSiteId(sRes.data[0].id);
+    }
+    if (tRes.data) setTemplates(tRes.data);
+  };
+
+  useEffect(() => {
+    load();
+  }, []);
+
+  const handleAddSite = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!siteName) return;
+    await supabase.from('sites').insert({
+      name: siteName,
+      client_name: clientName,
+      required_certs: reqCerts
+        .split(',')
+        .map((c) => c.trim())
+        .filter(Boolean),
+      is_active: true,
+    });
+    setSiteName('');
+    setClientName('');
+    setReqCerts('');
+    load();
+  };
+
+  const handleAddTemplate = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!tplSiteId || !tplName) return;
+    const [sh, sm] = startTime.split(':').map(Number);
+    const [eh, em] = endTime.split(':').map(Number);
+    let dur = (eh * 60 + em - (sh * 60 + sm)) / 60;
+    if (dur <= 0) dur += 24;
+
+    await supabase.from('shift_templates').insert({
+      site_id: tplSiteId,
+      name: tplName,
+      days_of_week: [0, 1, 2, 3, 4, 5, 6],
+      start_time: startTime,
+      end_time: endTime,
+      duration_hours: dur,
+      required_headcount: Number(headcount) || 1,
+    });
+    setTplName('');
+    load();
+  };
+
+  return (
+    <div className="space-y-6 max-w-5xl">
+      <h2 className="text-2xl font-bold">אתרים ותבניות משמרת</h2>
+
+      <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
+        <form onSubmit={handleAddSite} className="bg-white p-5 rounded-xl border border-slate-200 space-y-3">
+          <h3 className="font-semibold text-sm">הוספת אתר חדש</h3>
+          <input
+            placeholder="שם האתר"
+            value={siteName}
+            onChange={(e) => setSiteName(e.target.value)}
+            className="border rounded-lg px-3 py-2 text-sm w-full"
+            required
+          />
+          <input
+            placeholder="שם הלקוח"
+            value={clientName}
+            onChange={(e) => setClientName(e.target.value)}
+            className="border rounded-lg px-3 py-2 text-sm w-full"
+          />
+          <input
+            placeholder="הסמכות נדרשות (מופרדות בפסיק)"
+            value={reqCerts}
+            onChange={(e) => setReqCerts(e.target.value)}
+            className="border rounded-lg px-3 py-2 text-sm w-full"
+          />
+          <button className="flex items-center gap-2 bg-blue-600 text-white px-4 py-2 rounded-lg text-sm font-semibold">
+            <Plus className="w-4 h-4" />
+            הוסף אתר
+          </button>
+        </form>
+
+        <form onSubmit={handleAddTemplate} className="bg-white p-5 rounded-xl border border-slate-200 space-y-3">
+          <h3 className="font-semibold text-sm">הוספת תבנית משמרת לאתר</h3>
+          <select
+            value={tplSiteId}
+            onChange={(e) => setTplSiteId(e.target.value)}
+            className="border rounded-lg px-3 py-2 text-sm w-full"
+          >
+            {sites.map((s) => (
+              <option key={s.id} value={s.id}>
+                {s.name}
+              </option>
+            ))}
+          </select>
+          <input
+            placeholder="שם המשמרת (למשל: לילה 22:00-08:00)"
+            value={tplName}
+            onChange={(e) => setTplName(e.target.value)}
+            className="border rounded-lg px-3 py-2 text-sm w-full"
+            required
+          />
+          <div className="grid grid-cols-3 gap-2">
+            <div>
+              <label className="text-xs text-slate-500">התחלה</label>
+              <input
+                type="time"
+                value={startTime}
+                onChange={(e) => setStartTime(e.target.value)}
+                className="border rounded-lg px-2 py-1.5 text-sm w-full"
+              />
+            </div>
+            <div>
+              <label className="text-xs text-slate-500">סיום</label>
+              <input
+                type="time"
+                value={endTime}
+                onChange={(e) => setEndTime(e.target.value)}
+                className="border rounded-lg px-2 py-1.5 text-sm w-full"
+              />
+            </div>
+            <div>
+              <label className="text-xs text-slate-500">תקן עובדים</label>
+              <input
+                type="number"
+                min="1"
+                value={headcount}
+                onChange={(e) => setHeadcount(e.target.value)}
+                className="border rounded-lg px-2 py-1.5 text-sm w-full"
+              />
+            </div>
+          </div>
+          <button className="flex items-center gap-2 bg-emerald-600 text-white px-4 py-2 rounded-lg text-sm font-semibold">
+            <Plus className="w-4 h-4" />
+            הוסף תבנית משמרת
+          </button>
+        </form>
+      </div>
+
+      <div className="space-y-4">
+        {sites.map((site) => (
+          <div key={site.id} className="bg-white p-5 rounded-xl border border-slate-200">
+            <div className="flex justify-between items-center mb-3">
+              <div>
+                <h4 className="font-bold text-lg">{site.name}</h4>
+                <p className="text-xs text-slate-500">
+                  לקוח: {site.client_name || '—'} | דרישות סף: {(site.required_certs || []).join(', ') || 'ללא'}
+                </p>
+              </div>
+              <button
+                onClick={async () => {
+                  await supabase.from('sites').delete().eq('id', site.id);
+                  load();
+                }}
+                className="text-slate-400 hover:text-red-600"
+              >
+                <Trash2 className="w-4 h-4" />
+              </button>
+            </div>
+            <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
+              {templates
+                .filter((t) => t.site_id === site.id)
+                .map((t) => (
+                  <div key={t.id} className="p-3 bg-slate-50 rounded-lg border text-xs flex justify-between items-center">
+                    <div>
+                      <div className="font-semibold">{t.name}</div>
+                      <div className="text-slate-500">
+                        {t.start_time.slice(0, 5)}–{t.end_time.slice(0, 5)} ({t.duration_hours} ש׳) • תקן: {t.required_headcount}
+                      </div>
+                    </div>
+                    <button
+                      onClick={async () => {
+                        await supabase.from('shift_templates').delete().eq('id', t.id);
+                        load();
+                      }}
+                      className="text-slate-400 hover:text-red-600"
+                    >
+                      <Trash2 className="w-3.5 h-3.5" />
+                    </button>
+                  </div>
+                ))}
+            </div>
+          </div>
+        ))}
+      </div>
+    </div>
+  );
+}

@@ -1,0 +1,253 @@
+export interface Site {
+  id: string;
+  name: string;
+  client_name: string | null;
+  required_certs: string[];
+  is_active: boolean;
+}
+
+export interface ShiftTemplate {
+  id: string;
+  site_id: string;
+  name: string;
+  days_of_week: number[];
+  start_time: string;
+  end_time: string;
+  duration_hours: number;
+  required_headcount: number;
+}
+
+export interface Employee {
+  id: string;
+  full_name: string;
+  phone: string;
+  hourly_rate: number;
+  max_weekly_hours: number;
+  certifications: string[];
+  cert_expiry_date: string | null;
+  blocked_site_ids: string[];
+  is_active: boolean;
+}
+
+export interface Constraint {
+  id: string;
+  employee_id: string;
+  date: string;
+  shift_type: 'MORNING' | 'EVENING' | 'NIGHT' | 'ALL_DAY';
+  status: 'UNAVAILABLE' | 'PREFERRED';
+  source: string;
+  notes: string | null;
+}
+
+export interface Assignment {
+  id: string;
+  site_id: string;
+  template_id: string;
+  employee_id: string | null;
+  date: string;
+  planned_start: string;
+  planned_end: string;
+  actual_start: string | null;
+  actual_end: string | null;
+  status: 'OPEN_HOLE' | 'DRAFT' | 'PUBLISHED';
+}
+
+export function buildShiftTimestamps(dateStr: string, startTime: string, endTime: string) {
+  const [sh, sm] = startTime.split(':').map(Number);
+  const [eh, em] = endTime.split(':').map(Number);
+
+  const pad = (n: number) => String(n).padStart(2, '0');
+  const start = new Date(`${dateStr}T${pad(sh)}:${pad(sm)}:00`);
+  const end = new Date(`${dateStr}T${pad(eh)}:${pad(em)}:00`);
+
+  if (eh * 60 + em <= sh * 60 + sm) {
+    end.setDate(end.getDate() + 1);
+  }
+
+  return {
+    planned_start: start.toISOString(),
+    planned_end: end.toISOString(),
+  };
+}
+
+export function getShiftCategory(startTime: string): 'MORNING' | 'EVENING' | 'NIGHT' {
+  const hour = Number(startTime.split(':')[0]);
+  if (hour >= 5 && hour < 13) return 'MORNING';
+  if (hour >= 13 && hour < 21) return 'EVENING';
+  return 'NIGHT';
+}
+
+export interface EligibilityResult {
+  eligible: boolean;
+  reasons: string[];
+  hasRestOrOverlapIssue: boolean;
+}
+
+export function checkEmployeeEligibility(
+  emp: Employee,
+  site: Site | undefined,
+  targetStartIso: string,
+  targetEndIso: string,
+  targetDate: string,
+  shiftCategory: 'MORNING' | 'EVENING' | 'NIGHT',
+  allAssignments: Assignment[],
+  allConstraints: Constraint[],
+  ignoreAssignmentId?: string
+): EligibilityResult {
+  const reasons: string[] = [];
+  let hasRestOrOverlapIssue = false;
+
+  if (!emp.is_active) {
+    reasons.push('עובד לא פעיל');
+  }
+
+  if (site && (emp.blocked_site_ids || []).includes(site.id)) {
+    reasons.push('פסול מלעבוד באתר זה');
+  }
+
+  if (site && site.required_certs && site.required_certs.length > 0) {
+    const empCerts = emp.certifications || [];
+    const missing = site.required_certs.filter((c) => !empCerts.includes(c));
+    if (missing.length > 0) {
+      reasons.push(`חסרה הסמכה: ${missing.join(', ')}`);
+    }
+    if (emp.cert_expiry_date && emp.cert_expiry_date < targetDate) {
+      reasons.push('תוקף הסמכה/רישיון פג');
+    }
+  }
+
+  const blockingConstraint = allConstraints.find(
+    (c) =>
+      c.employee_id === emp.id &&
+      c.date === targetDate &&
+      c.status === 'UNAVAILABLE' &&
+      (c.shift_type === 'ALL_DAY' || c.shift_type === shiftCategory)
+  );
+  if (blockingConstraint) {
+    reasons.push(`אילוץ עובד: לא זמין${blockingConstraint.notes ? ` (${blockingConstraint.notes})` : ''}`);
+  }
+
+  const tStart = new Date(targetStartIso).getTime();
+  const tEnd = new Date(targetEndIso).getTime();
+
+  const empShifts = allAssignments.filter(
+    (a) => a.employee_id === emp.id && a.id !== ignoreAssignmentId
+  );
+
+  for (const s of empShifts) {
+    const sStart = new Date(s.planned_start).getTime();
+    const sEnd = new Date(s.planned_end).getTime();
+
+    if (tStart < sEnd && tEnd > sStart) {
+      reasons.push('כפל משמרת (חפיפה בשעות)');
+      hasRestOrOverlapIssue = true;
+      continue;
+    }
+
+    if (sEnd <= tStart) {
+      const gapHours = (tStart - sEnd) / (1000 * 60 * 60);
+      if (gapHours < 8) {
+        reasons.push(`חריגת מנוחה: ${gapHours.toFixed(1)} שעות ממשמרת קודמת`);
+        hasRestOrOverlapIssue = true;
+      }
+    }
+
+    if (sStart >= tEnd) {
+      const gapHours = (sStart - tEnd) / (1000 * 60 * 60);
+      if (gapHours < 8) {
+        reasons.push(`חריגת מנוחה: ${gapHours.toFixed(1)} שעות לפני המשמרת הבאה`);
+        hasRestOrOverlapIssue = true;
+      }
+    }
+  }
+
+  return {
+    eligible: reasons.length === 0,
+    reasons,
+    hasRestOrOverlapIssue,
+  };
+}
+
+export function getWeeklyHours(empId: string, weekAssignments: Assignment[]): number {
+  return weekAssignments
+    .filter((a) => a.employee_id === empId)
+    .reduce((sum, a) => {
+      const hrs = (new Date(a.planned_end).getTime() - new Date(a.planned_start).getTime()) / (1000 * 60 * 60);
+      return sum + Math.max(0, hrs);
+    }, 0);
+}
+
+export function autoScheduleWeek(
+  weekAssignments: Assignment[],
+  allAssignments: Assignment[],
+  employees: Employee[],
+  sites: Site[],
+  templates: ShiftTemplate[],
+  constraints: Constraint[]
+): { updates: { id: string; employee_id: string; status: 'DRAFT' }[]; filled: number; open: number } {
+  const workingAll = allAssignments.map((a) => ({ ...a }));
+  const openSlots = workingAll
+    .filter((a) => weekAssignments.some((w) => w.id === a.id) && (!a.employee_id || a.status === 'OPEN_HOLE'))
+    .sort((a, b) => new Date(a.planned_start).getTime() - new Date(b.planned_start).getTime());
+
+  const updates: { id: string; employee_id: string; status: 'DRAFT' }[] = [];
+  let filled = 0;
+  let open = 0;
+
+  for (const slot of openSlots) {
+    const site = sites.find((s) => s.id === slot.site_id);
+    const tpl = templates.find((t) => t.id === slot.template_id);
+    const category = tpl ? getShiftCategory(tpl.start_time) : 'MORNING';
+    const shiftDuration = (new Date(slot.planned_end).getTime() - new Date(slot.planned_start).getTime()) / (1000 * 60 * 60);
+
+    const weekIds = new Set(weekAssignments.map((w) => w.id));
+    const currentWeekState = workingAll.filter((a) => weekIds.has(a.id));
+
+    const candidates = employees
+      .map((emp) => {
+        const check = checkEmployeeEligibility(
+          emp,
+          site,
+          slot.planned_start,
+          slot.planned_end,
+          slot.date,
+          category,
+          workingAll,
+          constraints,
+          slot.id
+        );
+        const currentHours = getWeeklyHours(emp.id, currentWeekState);
+        const isPreferred = constraints.some(
+          (c) =>
+            c.employee_id === emp.id &&
+            c.date === slot.date &&
+            c.status === 'PREFERRED' &&
+            (c.shift_type === 'ALL_DAY' || c.shift_type === category)
+        );
+        return { emp, check, currentHours, isPreferred };
+      })
+      .filter((c) => c.check.eligible);
+
+    if (candidates.length === 0) {
+      open++;
+      continue;
+    }
+
+    candidates.sort((a, b) => {
+      const aUnderCap = a.currentHours + shiftDuration <= (a.emp.max_weekly_hours || 42) ? 0 : 1;
+      const bUnderCap = b.currentHours + shiftDuration <= (b.emp.max_weekly_hours || 42) ? 0 : 1;
+      if (aUnderCap !== bUnderCap) return aUnderCap - bUnderCap;
+      if (a.currentHours !== b.currentHours) return a.currentHours - b.currentHours;
+      if (a.isPreferred !== b.isPreferred) return a.isPreferred ? -1 : 1;
+      return 0;
+    });
+
+    const chosen = candidates[0].emp;
+    slot.employee_id = chosen.id;
+    slot.status = 'DRAFT';
+    updates.push({ id: slot.id, employee_id: chosen.id, status: 'DRAFT' });
+    filled++;
+  }
+
+  return { updates, filled, open };
+}

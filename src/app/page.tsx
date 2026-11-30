@@ -1,0 +1,619 @@
+'use client';
+
+import { useEffect, useState, useCallback } from 'react';
+import { supabase } from '@/lib/supabase';
+import {
+  Site,
+  ShiftTemplate,
+  Employee,
+  Constraint,
+  Assignment,
+  buildShiftTimestamps,
+  getShiftCategory,
+  checkEmployeeEligibility,
+  getWeeklyHours,
+  autoScheduleWeek,
+} from '@/lib/scheduler';
+import {
+  ChevronRight,
+  ChevronLeft,
+  Wand2,
+  PlusCircle,
+  CheckCircle2,
+  AlertTriangle,
+  Database,
+  MessageCircle,
+  Trash2,
+  X,
+} from 'lucide-react';
+
+const DAY_NAMES = ['ראשון', 'שני', 'שלישי', 'רביעי', 'חמישי', 'שישי', 'שבת'];
+
+// dynamic client render
+
+function getWeekDates(weekOffset: number): string[] {
+  if (typeof window === 'undefined') {
+    return ['2026-06-07', '2026-06-08', '2026-06-09', '2026-06-10', '2026-06-11', '2026-06-12', '2026-06-13'];
+  }
+  const now = new Date();
+  const day = now.getDay();
+  const sunday = new Date(now);
+  sunday.setDate(now.getDate() - day + weekOffset * 7);
+
+  return Array.from({ length: 7 }, (_, i) => {
+    const d = new Date(sunday);
+    d.setDate(sunday.getDate() + i);
+    const yyyy = d.getFullYear();
+    const mm = String(d.getMonth() + 1).padStart(2, '0');
+    const dd = String(d.getDate()).padStart(2, '0');
+    return `${yyyy}-${mm}-${dd}`;
+  });
+}
+
+export default function SchedulePage() {
+  const [mounted, setMounted] = useState(false);
+  const [weekOffset, setWeekOffset] = useState(0);
+  useEffect(() => { setMounted(true); }, []);
+  const [sites, setSites] = useState<Site[]>([]);
+  const [templates, setTemplates] = useState<ShiftTemplate[]>([]);
+  const [employees, setEmployees] = useState<Employee[]>([]);
+  const [constraints, setConstraints] = useState<Constraint[]>([]);
+  const [assignments, setAssignments] = useState<Assignment[]>([]);
+  const [loading, setLoading] = useState(true);
+  const [toast, setToast] = useState<string | null>(null);
+  const [selectedSlot, setSelectedSlot] = useState<Assignment | null>(null);
+  const [publishingWhatsApp, setPublishingWhatsApp] = useState(false);
+
+  const weekDates = getWeekDates(weekOffset);
+
+  const showToast = (msg: string) => {
+    setToast(msg);
+    setTimeout(() => setToast(null), 5000);
+  };
+
+  const fetchAll = useCallback(async () => {
+    setLoading(true);
+    const [sRes, tRes, eRes, cRes, aRes] = await Promise.all([
+      supabase.from('sites').select('*').eq('is_active', true),
+      supabase.from('shift_templates').select('*'),
+      supabase.from('employees').select('*').eq('is_active', true),
+      supabase.from('constraints').select('*'),
+      supabase.from('assignments').select('*'),
+    ]);
+    if (sRes.data) setSites(sRes.data);
+    if (tRes.data) setTemplates(tRes.data);
+    if (eRes.data) setEmployees(eRes.data);
+    if (cRes.data) setConstraints(cRes.data);
+    if (aRes.data) setAssignments(aRes.data);
+    setLoading(false);
+  }, []);
+
+  useEffect(() => {
+    fetchAll();
+  }, [fetchAll]);
+
+  const weekAssignments = assignments.filter((a) => weekDates.includes(a.date));
+
+  const handleSeedDemo = async () => {
+    const { data: existingSites } = await supabase.from('sites').select('id');
+    if (existingSites && existingSites.length > 0) {
+      showToast('כבר קיימים אתרים במערכת. מחק נתונים קיימים אם ברצונך לטעון מחדש.');
+      return;
+    }
+
+    const { data: createdSites } = await supabase
+      .from('sites')
+      .insert([
+        { name: 'מגדלי המשרדים - ת״א', client_name: 'קבוצת עזריאלי', required_certs: ['נשק ארגוני'], is_active: true },
+        { name: 'מרלו״ג מודיעין', client_name: 'לוגיסטיקה בע״מ', required_certs: [], is_active: true },
+        { name: 'מתחם ביטחוני - פ״ת', client_name: 'תעשיות ביטחוניות', required_certs: ['נשק ארגוני', 'סיווג'], is_active: true },
+      ])
+      .select();
+
+    if (!createdSites || createdSites.length < 3) return;
+    const [s1, s2, s3] = createdSites;
+
+    await supabase.from('shift_templates').insert([
+      { site_id: s1.id, name: 'בוקר (07:00-15:00)', days_of_week: [0, 1, 2, 3, 4], start_time: '07:00', end_time: '15:00', duration_hours: 8, required_headcount: 1 },
+      { site_id: s1.id, name: 'ערב (15:00-23:00)', days_of_week: [0, 1, 2, 3, 4], start_time: '15:00', end_time: '23:00', duration_hours: 8, required_headcount: 1 },
+      { site_id: s2.id, name: 'לילה כפול (22:00-08:00)', days_of_week: [0, 1, 2, 3, 4, 5, 6], start_time: '22:00', end_time: '08:00', duration_hours: 10, required_headcount: 2 },
+      { site_id: s2.id, name: 'בוקר (08:00-16:00)', days_of_week: [0, 1, 2, 3, 4], start_time: '08:00', end_time: '16:00', duration_hours: 8, required_headcount: 1 },
+      { site_id: s3.id, name: 'יום 12 ש׳ (06:00-18:00)', days_of_week: [0, 1, 2, 3, 4, 5, 6], start_time: '06:00', end_time: '18:00', duration_hours: 12, required_headcount: 1 },
+    ]);
+
+    const soon = new Date();
+    soon.setDate(soon.getDate() + 12);
+    const future = new Date();
+    future.setFullYear(future.getFullYear() + 1);
+    const soonStr = soon.toISOString().split('T')[0];
+    const futureStr = future.toISOString().split('T')[0];
+
+    const demoEmployees = [
+      { full_name: 'דניאל כהן', phone: '972501111111', hourly_rate: 45, max_weekly_hours: 42, certifications: ['נשק ארגוני', 'סיווג'], cert_expiry_date: futureStr, blocked_site_ids: [] },
+      { full_name: 'עומר לוי', phone: '972502222222', hourly_rate: 44, max_weekly_hours: 42, certifications: ['נשק ארגוני', 'סיווג'], cert_expiry_date: futureStr, blocked_site_ids: [s1.id] },
+      { full_name: 'איתי מזרחי', phone: '972503333333', hourly_rate: 42, max_weekly_hours: 42, certifications: ['נשק ארגוני'], cert_expiry_date: soonStr, blocked_site_ids: [] },
+      { full_name: 'יובל אברהם', phone: '972504444444', hourly_rate: 40, max_weekly_hours: 42, certifications: [], cert_expiry_date: null, blocked_site_ids: [] },
+      { full_name: 'נועה פרץ', phone: '972505555555', hourly_rate: 45, max_weekly_hours: 42, certifications: ['נשק ארגוני', 'סיווג'], cert_expiry_date: futureStr, blocked_site_ids: [] },
+      { full_name: 'רועי ביטון', phone: '972506666666', hourly_rate: 41, max_weekly_hours: 42, certifications: ['נשק ארגוני'], cert_expiry_date: futureStr, blocked_site_ids: [] },
+      { full_name: 'אלון גולן', phone: '972507777777', hourly_rate: 40, max_weekly_hours: 42, certifications: [], cert_expiry_date: null, blocked_site_ids: [] },
+      { full_name: 'מאיה שפירא', phone: '972508888888', hourly_rate: 46, max_weekly_hours: 42, certifications: ['נשק ארגוני', 'סיווג'], cert_expiry_date: futureStr, blocked_site_ids: [] },
+      { full_name: 'גיא חדד', phone: '972509999999', hourly_rate: 40, max_weekly_hours: 42, certifications: [], cert_expiry_date: null, blocked_site_ids: [] },
+      { full_name: 'תומר אוחיון', phone: '972521111111', hourly_rate: 43, max_weekly_hours: 42, certifications: ['נשק ארגוני'], cert_expiry_date: futureStr, blocked_site_ids: [] },
+    ];
+
+    const { data: createdEmps } = await supabase.from('employees').insert(demoEmployees).select();
+
+    if (createdEmps && createdEmps.length >= 4) {
+      await supabase.from('constraints').insert([
+        { employee_id: createdEmps[0].id, date: weekDates[1], shift_type: 'ALL_DAY', status: 'UNAVAILABLE', source: 'WHATSAPP', notes: 'לימודים' },
+        { employee_id: createdEmps[1].id, date: weekDates[2], shift_type: 'MORNING', status: 'UNAVAILABLE', source: 'WHATSAPP', notes: 'סידורים' },
+        { employee_id: createdEmps[2].id, date: weekDates[3], shift_type: 'NIGHT', status: 'UNAVAILABLE', source: 'MANUAL', notes: 'אירוע משפחתי' },
+        { employee_id: createdEmps[3].id, date: weekDates[0], shift_type: 'ALL_DAY', status: 'UNAVAILABLE', source: 'WHATSAPP', notes: 'מילואים' },
+      ]);
+    }
+
+    showToast('נתוני הדמה נטענו בהצלחה!');
+    fetchAll();
+  };
+
+  const handleGenerateEmptyWeek = async () => {
+    const newRows: Partial<Assignment>[] = [];
+
+    for (let dayIdx = 0; dayIdx < 7; dayIdx++) {
+      const dateStr = weekDates[dayIdx];
+      for (const tpl of templates) {
+        if (!tpl.days_of_week.includes(dayIdx)) continue;
+        const existingCount = weekAssignments.filter(
+          (a) => a.template_id === tpl.id && a.date === dateStr
+        ).length;
+
+        const needed = (tpl.required_headcount || 1) - existingCount;
+        for (let k = 0; k < needed; k++) {
+          const { planned_start, planned_end } = buildShiftTimestamps(dateStr, tpl.start_time, tpl.end_time);
+          newRows.push({
+            site_id: tpl.site_id,
+            template_id: tpl.id,
+            employee_id: null,
+            date: dateStr,
+            planned_start,
+            planned_end,
+            status: 'OPEN_HOLE',
+          });
+        }
+      }
+    }
+
+    if (newRows.length === 0) {
+      showToast('כל המשמרות לשבוע זה כבר נוצרו.');
+      return;
+    }
+
+    await supabase.from('assignments').insert(newRows);
+    showToast(`נוצרו ${newRows.length} משבצות משמרת לשבוע הנבחר.`);
+    fetchAll();
+  };
+
+  const handleAutoSchedule = async () => {
+    const { updates, filled, open } = autoScheduleWeek(
+      weekAssignments,
+      assignments,
+      employees,
+      sites,
+      templates,
+      constraints
+    );
+
+    for (const upd of updates) {
+      await supabase
+        .from('assignments')
+        .update({ employee_id: upd.employee_id, status: upd.status })
+        .eq('id', upd.id);
+    }
+
+    showToast(`שיבוץ אוטומטי הושלם: ${filled} משמרות שובצו, ${open} נותרו פתוחות.`);
+    fetchAll();
+  };
+
+  const handlePublishWeek = async () => {
+    const drafts = weekAssignments.filter((a) => a.status === 'DRAFT' && a.employee_id);
+    if (drafts.length === 0) {
+      showToast('אין משמרות טיוטה לפרסום.');
+      return;
+    }
+    await supabase
+      .from('assignments')
+      .update({ status: 'PUBLISHED' })
+      .in('id', drafts.map((d) => d.id));
+    showToast(`${drafts.length} משמרות פורסמו בהצלחה!`);
+    fetchAll();
+  };
+
+  const handlePublishWhatsApp = async () => {
+    setPublishingWhatsApp(true);
+    try {
+      const response = await fetch('/api/webhooks/publish-schedule', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ weekStart: weekDates[0], weekEnd: weekDates[6] }),
+      });
+      const result = await response.json();
+      if (!response.ok || !result.success) {
+        throw new Error(result.error || 'שליחת הסידור נכשלה.');
+      }
+
+      const count = Number(result.count ?? result.messages?.length ?? 0);
+      showToast(
+        result.mode === 'simulation'
+          ? `נוצרה תצוגה מקדימה של הסידור עבור ${count} עובדים (n8n לא מוגדר).`
+          : `הסידור נשלח ל-WhatsApp עבור ${count} עובדים.`
+      );
+    } catch (error) {
+      showToast(
+        `פרסום הסידור ב-WhatsApp נכשל: ${
+          error instanceof Error ? error.message : 'אירעה שגיאה לא צפויה.'
+        }`
+      );
+    } finally {
+      setPublishingWhatsApp(false);
+    }
+  };
+
+  const handleClearDrafts = async () => {
+    const drafts = weekAssignments.filter((a) => a.status === 'DRAFT');
+    if (drafts.length === 0) return;
+    await supabase
+      .from('assignments')
+      .update({ employee_id: null, status: 'OPEN_HOLE' })
+      .in('id', drafts.map((d) => d.id));
+    showToast('הטיוטות נוקו.');
+    fetchAll();
+  };
+
+  const handleAssignEmployee = async (slotId: string, employeeId: string | null) => {
+    await supabase
+      .from('assignments')
+      .update({
+        employee_id: employeeId,
+        status: employeeId ? 'DRAFT' : 'OPEN_HOLE',
+      })
+      .eq('id', slotId);
+    setSelectedSlot(null);
+    fetchAll();
+  };
+
+  // KPIs
+  const totalSlots = weekAssignments.length;
+  const filledSlots = weekAssignments.filter((a) => a.employee_id).length;
+  const openHoles = totalSlots - filledSlots;
+
+  const restViolationsCount = weekAssignments.filter((a) => {
+    if (!a.employee_id) return false;
+    const emp = employees.find((e) => e.id === a.employee_id);
+    const site = sites.find((s) => s.id === a.site_id);
+    const tpl = templates.find((t) => t.id === a.template_id);
+    if (!emp) return false;
+    const res = checkEmployeeEligibility(
+      emp,
+      site,
+      a.planned_start,
+      a.planned_end,
+      a.date,
+      tpl ? getShiftCategory(tpl.start_time) : 'MORNING',
+      assignments,
+      constraints,
+      a.id
+    );
+    return res.hasRestOrOverlapIssue;
+  }).length;
+
+  if (!mounted) return <div className="p-8 text-slate-500">טוען לוח משמרות...</div>;
+
+  return (
+    <div className="space-y-6">
+      {toast && (
+        <div className="fixed bottom-6 left-6 bg-slate-900 text-white px-5 py-3 rounded-xl shadow-lg z-50 text-sm font-medium border border-slate-700">
+          {toast}
+        </div>
+      )}
+
+      {/* Header & Actions */}
+      <div className="flex flex-wrap items-center justify-between gap-4 bg-white p-5 rounded-xl border border-slate-200 shadow-sm">
+        <div className="flex items-center gap-3">
+          <button
+            onClick={() => setWeekOffset((w) => w - 1)}
+            className="p-2 rounded-lg border border-slate-200 hover:bg-slate-100"
+          >
+            <ChevronRight className="w-5 h-5" />
+          </button>
+          <div className="text-center min-w-[200px]">
+            <h2 className="text-lg font-bold">
+              שבוע {weekDates[0].slice(5)} עד {weekDates[6].slice(5)}
+            </h2>
+            <p className="text-xs text-slate-500">
+              {weekOffset === 0 ? 'השבוע הנוכחי' : weekOffset > 0 ? `בעוד ${weekOffset} שבועות` : `לפני ${Math.abs(weekOffset)} שבועות`}
+            </p>
+          </div>
+          <button
+            onClick={() => setWeekOffset((w) => w + 1)}
+            className="p-2 rounded-lg border border-slate-200 hover:bg-slate-100"
+          >
+            <ChevronLeft className="w-5 h-5" />
+          </button>
+        </div>
+
+        <div className="flex flex-wrap items-center gap-2">
+          {sites.length === 0 && (
+            <button
+              onClick={handleSeedDemo}
+              className="flex items-center gap-2 px-4 py-2 rounded-lg bg-amber-100 text-amber-900 hover:bg-amber-200 text-sm font-semibold"
+            >
+              <Database className="w-4 h-4" />
+              טען נתוני דמה לבדיקה
+            </button>
+          )}
+          <button
+            onClick={handleGenerateEmptyWeek}
+            className="flex items-center gap-2 px-4 py-2 rounded-lg border border-slate-300 bg-white hover:bg-slate-50 text-sm font-medium"
+          >
+            <PlusCircle className="w-4 h-4 text-slate-600" />
+            ייצר משמרות ריקות לשבוע
+          </button>
+          <button
+            onClick={handleClearDrafts}
+            className="flex items-center gap-2 px-3 py-2 rounded-lg border border-slate-200 text-slate-600 hover:bg-slate-100 text-sm"
+          >
+            <Trash2 className="w-4 h-4" />
+            נקה טיוטות
+          </button>
+          <button
+            onClick={handleAutoSchedule}
+            className="flex items-center gap-2 px-4 py-2 rounded-lg bg-blue-600 text-white hover:bg-blue-700 text-sm font-semibold shadow-sm"
+          >
+            <Wand2 className="w-4 h-4" />
+            שבץ אוטומטית
+          </button>
+          <button
+            onClick={handlePublishWeek}
+            className="flex items-center gap-2 px-4 py-2 rounded-lg bg-emerald-600 text-white hover:bg-emerald-700 text-sm font-semibold shadow-sm"
+          >
+            <CheckCircle2 className="w-4 h-4" />
+            פרסם סידור
+          </button>
+          <button
+            onClick={handlePublishWhatsApp}
+            disabled={publishingWhatsApp}
+            className="flex items-center gap-2 px-4 py-2 rounded-lg bg-green-700 text-white hover:bg-green-800 text-sm font-semibold shadow-sm disabled:cursor-not-allowed disabled:opacity-60"
+          >
+            <MessageCircle className="w-4 h-4" />
+            {publishingWhatsApp ? 'שולח סידור…' : 'פרסם סידור בוואטסאפ'}
+          </button>
+        </div>
+      </div>
+
+      {/* KPIs */}
+      <div className="grid grid-cols-2 md:grid-cols-4 gap-4">
+        <div className="bg-white p-4 rounded-xl border border-slate-200">
+          <p className="text-xs text-slate-500">סה״כ תקני משמרות</p>
+          <p className="text-2xl font-bold mt-1">{totalSlots}</p>
+        </div>
+        <div className="bg-white p-4 rounded-xl border border-slate-200">
+          <p className="text-xs text-slate-500">משמרות מאוישות</p>
+          <p className="text-2xl font-bold text-emerald-600 mt-1">{filledSlots}</p>
+        </div>
+        <div className="bg-white p-4 rounded-xl border border-slate-200">
+          <p className="text-xs text-slate-500">חורים פתוחים</p>
+          <p className={`text-2xl font-bold mt-1 ${openHoles > 0 ? 'text-red-600' : 'text-slate-700'}`}>
+            {openHoles}
+          </p>
+        </div>
+        <div className="bg-white p-4 rounded-xl border border-slate-200">
+          <p className="text-xs text-slate-500">חריגות מנוחה / כפילויות</p>
+          <p className={`text-2xl font-bold mt-1 ${restViolationsCount > 0 ? 'text-red-600' : 'text-emerald-600'}`}>
+            {restViolationsCount}
+          </p>
+        </div>
+      </div>
+
+      {/* Schedule Grid */}
+      {loading ? (
+        <div className="text-center py-12 text-slate-500">טוען נתונים...</div>
+      ) : sites.length === 0 ? (
+        <div className="bg-white p-12 rounded-xl border border-slate-200 text-center space-y-3">
+          <p className="text-lg font-semibold">עדיין אין אתרים במערכת</p>
+          <p className="text-sm text-slate-500">לחץ על &quot;טען נתוני דמה לבדיקה&quot; למעלה כדי להתחיל תוך שנייה.</p>
+        </div>
+      ) : (
+        <div className="bg-white rounded-xl border border-slate-200 shadow-sm overflow-x-auto">
+          <table className="w-full border-collapse min-w-[1000px]">
+            <thead>
+              <tr className="bg-slate-100 border-b border-slate-200 text-right">
+                <th className="p-3 font-semibold text-sm w-48 border-l border-slate-200">אתר / משמרת</th>
+                {weekDates.map((d, idx) => (
+                  <th key={d} className="p-3 font-semibold text-sm border-l border-slate-200 text-center">
+                    <div>יום {DAY_NAMES[idx]}</div>
+                    <div className="text-xs font-normal text-slate-500">{d.slice(5)}</div>
+                  </th>
+                ))}
+              </tr>
+            </thead>
+            <tbody>
+              {sites.map((site) => {
+                const siteTemplates = templates.filter((t) => t.site_id === site.id);
+                return siteTemplates.map((tpl, tIdx) => (
+                  <tr key={tpl.id} className="border-b border-slate-200 hover:bg-slate-50/50">
+                    <td className="p-3 border-l border-slate-200 align-top bg-slate-50/70">
+                      {tIdx === 0 && (
+                        <div className="font-bold text-sm text-slate-900 mb-1">{site.name}</div>
+                      )}
+                      <div className="text-xs font-medium text-blue-700">{tpl.name}</div>
+                      <div className="text-[11px] text-slate-500">תקן: {tpl.required_headcount} עובדים</div>
+                    </td>
+                    {weekDates.map((dateStr, dayIdx) => {
+                      const isActiveDay = tpl.days_of_week.includes(dayIdx);
+                      const cellSlots = weekAssignments.filter(
+                        (a) => a.template_id === tpl.id && a.date === dateStr
+                      );
+
+                      return (
+                        <td key={dateStr} className="p-2 border-l border-slate-200 align-top min-w-[130px]">
+                          {!isActiveDay ? (
+                            <div className="text-center text-xs text-slate-300 py-4">—</div>
+                          ) : cellSlots.length === 0 ? (
+                            <div className="text-center text-[11px] text-slate-400 py-3">לא יוצרו משמרות</div>
+                          ) : (
+                            <div className="space-y-1.5">
+                              {cellSlots.map((slot) => {
+                                const emp = employees.find((e) => e.id === slot.employee_id);
+                                const check = emp
+                                  ? checkEmployeeEligibility(
+                                      emp,
+                                      site,
+                                      slot.planned_start,
+                                      slot.planned_end,
+                                      slot.date,
+                                      getShiftCategory(tpl.start_time),
+                                      assignments,
+                                      constraints,
+                                      slot.id
+                                    )
+                                  : null;
+
+                                const isViolation = check && !check.eligible;
+
+                                return (
+                                  <button
+                                    key={slot.id}
+                                    onClick={() => setSelectedSlot(slot)}
+                                    title={isViolation ? check.reasons.join(' | ') : undefined}
+                                    className={`w-full text-right p-2 rounded-lg text-xs transition border ${
+                                      !emp
+                                        ? 'border-dashed border-red-400 bg-red-50/50 text-red-700 hover:bg-red-100/60'
+                                        : isViolation
+                                        ? 'border-2 border-red-600 bg-red-50 text-red-900 font-bold'
+                                        : slot.status === 'PUBLISHED'
+                                        ? 'border-emerald-300 bg-emerald-50 text-emerald-950 font-medium'
+                                        : 'border-blue-200 bg-blue-50 text-blue-950 font-medium'
+                                    }`}
+                                  >
+                                    {!emp ? (
+                                      <span>+ משמרת פתוחה</span>
+                                    ) : (
+                                      <div className="flex items-center justify-between gap-1">
+                                        <span className="truncate">{emp.full_name}</span>
+                                        {isViolation && <AlertTriangle className="w-4 h-4 text-red-600 shrink-0" />}
+                                      </div>
+                                    )}
+                                    {isViolation && (
+                                      <div className="text-[10px] text-red-600 mt-1 leading-tight">
+                                        {check.reasons[0]}
+                                      </div>
+                                    )}
+                                  </button>
+                                );
+                              })}
+                            </div>
+                          )}
+                        </td>
+                      );
+                    })}
+                  </tr>
+                ));
+              })}
+            </tbody>
+          </table>
+        </div>
+      )}
+
+      {/* Assignment Modal */}
+      {selectedSlot && (() => {
+        const site = sites.find((s) => s.id === selectedSlot.site_id);
+        const tpl = templates.find((t) => t.id === selectedSlot.template_id);
+        const category = tpl ? getShiftCategory(tpl.start_time) : 'MORNING';
+
+        const evaluated = employees
+          .map((emp) => ({
+            emp,
+            hours: getWeeklyHours(emp.id, weekAssignments),
+            check: checkEmployeeEligibility(
+              emp,
+              site,
+              selectedSlot.planned_start,
+              selectedSlot.planned_end,
+              selectedSlot.date,
+              category,
+              assignments,
+              constraints,
+              selectedSlot.id
+            ),
+          }))
+          .sort((a, b) => {
+            if (a.check.eligible !== b.check.eligible) return a.check.eligible ? -1 : 1;
+            return a.hours - b.hours;
+          });
+
+        return (
+          <div className="fixed inset-0 bg-black/50 flex items-center justify-center z-50 p-4">
+            <div className="bg-white rounded-2xl max-w-lg w-full p-6 shadow-xl space-y-4 max-h-[85vh] flex flex-col">
+              <div className="flex items-center justify-between border-b pb-3">
+                <div>
+                  <h3 className="font-bold text-lg">שיבוץ עובד למשמרת</h3>
+                  <p className="text-xs text-slate-500">
+                    {site?.name} • {tpl?.name} • {selectedSlot.date}
+                  </p>
+                </div>
+                <button onClick={() => setSelectedSlot(null)} className="p-1 hover:bg-slate-100 rounded-lg">
+                  <X className="w-5 h-5" />
+                </button>
+              </div>
+
+              {selectedSlot.employee_id && (
+                <button
+                  onClick={() => handleAssignEmployee(selectedSlot.id, null)}
+                  className="w-full py-2 rounded-lg border border-red-200 text-red-700 hover:bg-red-50 text-xs font-semibold"
+                >
+                  פנה משמרת (החזר לסטטוס חור פתוח)
+                </button>
+              )}
+
+              <div className="overflow-y-auto space-y-2 flex-1 pl-1">
+                {evaluated.map(({ emp, hours, check }) => (
+                  <div
+                    key={emp.id}
+                    className={`p-3 rounded-xl border flex items-center justify-between gap-3 ${
+                      check.eligible ? 'border-slate-200 bg-white' : 'border-red-200 bg-red-50/40'
+                    }`}
+                  >
+                    <div>
+                      <div className="font-semibold text-sm flex items-center gap-2">
+                        {emp.full_name}
+                        <span className="text-xs font-normal text-slate-500">
+                          ({hours.toFixed(0)} / {emp.max_weekly_hours} שעות השבוע)
+                        </span>
+                      </div>
+                      {!check.eligible && (
+                        <div className="text-xs text-red-600 font-medium mt-1 flex items-center gap-1">
+                          <AlertTriangle className="w-3.5 h-3.5 shrink-0" />
+                          {check.reasons.join(' • ')}
+                        </div>
+                      )}
+                    </div>
+                    <button
+                      onClick={() => handleAssignEmployee(selectedSlot.id, emp.id)}
+                      className={`px-3 py-1.5 rounded-lg text-xs font-semibold shrink-0 ${
+                        check.eligible
+                          ? 'bg-blue-600 text-white hover:bg-blue-700'
+                          : 'bg-red-600 text-white hover:bg-red-700'
+                      }`}
+                    >
+                      {check.eligible ? 'שבץ' : 'שבץ בחריגה'}
+                    </button>
+                  </div>
+                ))}
+              </div>
+            </div>
+          </div>
+        );
+      })()}
+    </div>
+  );
+}
