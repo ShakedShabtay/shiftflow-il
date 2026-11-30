@@ -34,6 +34,10 @@ import {
 
 const DAY_NAMES = ['ראשון', 'שני', 'שלישי', 'רביעי', 'חמישי', 'שישי', 'שבת'];
 
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
 async function getAccessToken(): Promise<string> {
   const { data, error } = await supabase.auth.getSession();
   if (error || !data.session) {
@@ -647,12 +651,22 @@ export default function SchedulePage() {
         },
         body: JSON.stringify({ assignment_id: slot.id }),
       });
-      const result = await response.json();
-      if (!response.ok || !result.success) {
-        throw new Error(result.error || 'לא ניתן לשלוח בקשת בלת״ם.');
+      const data: unknown = await response.json();
+      if (!isRecord(data)) {
+        showToast('השרת החזיר תשובה לא תקינה לבקשת הבלת״ם.');
+        return;
+      }
+      if (!response.ok || data.success !== true) {
+        showToast(
+          typeof data.error === 'string'
+            ? data.error
+            : 'לא ניתן לשלוח בקשת בלת״ם.'
+        );
+        return;
       }
 
-      showToast(`בקשת בלת״ם נשלחה ל-${result.count} מועמדים כשירים.`);
+      const count = typeof data.count === 'number' ? data.count : 0;
+      showToast(`בקשת בלת״ם נשלחה ל-${count} מועמדים כשירים.`);
       await fetchAll();
     } catch (error) {
       showToast(

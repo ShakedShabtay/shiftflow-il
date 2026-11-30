@@ -1,3 +1,4 @@
+import { createClient } from '@supabase/supabase-js';
 import { supabaseAdmin } from '@/lib/supabase-admin';
 import {
   checkEmployeeEligibility,
@@ -37,24 +38,23 @@ function getWeekBounds(date: string): { start: string; end: string } {
   };
 }
 
-export async function POST(request: Request) {
-  const authorization = request.headers.get('authorization');
-  const token = authorization?.replace(/^Bearer\s+/i, '').trim();
-  if (!token) {
-    return Response.json(
-      { success: false, error: 'יש להתחבר למערכת כדי להפעיל בלת״ם' },
-      { status: 401 }
-    );
+export async function POST(req: Request) {
+  const authHeader = req.headers.get('authorization');
+  if (!authHeader?.startsWith('Bearer ')) {
+    return Response.json({ error: 'חסר אסימון התחברות' }, { status: 401 });
   }
+
+  const token = authHeader.replace('Bearer ', '').trim();
+  const supabaseAuth = createClient(
+    process.env.NEXT_PUBLIC_SUPABASE_URL!,
+    process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY!
+  );
   const {
     data: { user },
-    error,
-  } = await supabaseAdmin.auth.getUser(token);
-  if (error || !user) {
-    return Response.json(
-      { success: false, error: 'יש להתחבר למערכת כדי להפעיל בלת״ם' },
-      { status: 401 }
-    );
+    error: authError,
+  } = await supabaseAuth.auth.getUser(token);
+  if (authError || !user) {
+    return Response.json({ error: 'פג תוקף ההתחברות, נא להתחבר מחדש' }, { status: 401 });
   }
 
   const webhookUrl = process.env.N8N_OUTBOUND_WEBHOOK_URL?.trim();
@@ -67,7 +67,7 @@ export async function POST(request: Request) {
 
   let body: unknown;
   try {
-    body = await request.json();
+    body = await req.json();
   } catch {
     return Response.json({ success: false, error: 'גוף הבקשה חייב להיות JSON תקין.' }, { status: 400 });
   }
