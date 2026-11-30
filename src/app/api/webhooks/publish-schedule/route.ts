@@ -1,4 +1,4 @@
-import { supabase } from '@/lib/supabase';
+import { supabaseAdmin } from '@/lib/supabase-admin';
 import type { Assignment, Employee, Site } from '@/lib/scheduler';
 
 type ScheduleAssignment = Pick<
@@ -47,6 +47,17 @@ function formatTime(timestamp: string): string {
 }
 
 export async function POST(request: Request) {
+  const authorization = request.headers.get('authorization');
+  const accessToken = authorization?.match(/^Bearer\s+(.+)$/i)?.[1];
+  if (!accessToken) {
+    return Response.json({ success: false, error: 'נדרשת התחברות כדי לפרסם את הסידור.' }, { status: 401 });
+  }
+
+  const { data: authData, error: authError } = await supabaseAdmin.auth.getUser(accessToken);
+  if (authError || !authData.user) {
+    return Response.json({ success: false, error: 'ההתחברות אינה תקפה. התחבר מחדש.' }, { status: 401 });
+  }
+
   let body: unknown;
   try {
     body = await request.json();
@@ -61,7 +72,7 @@ export async function POST(request: Request) {
     );
   }
 
-  const { data: assignmentData, error: assignmentError } = await supabase
+  const { data: assignmentData, error: assignmentError } = await supabaseAdmin
     .from('assignments')
     .select('id, site_id, employee_id, date, planned_start, planned_end')
     .not('employee_id', 'is', null)
@@ -84,10 +95,10 @@ export async function POST(request: Request) {
 
   const [employeeResult, siteResult] = await Promise.all([
     employeeIds.length
-      ? supabase.from('employees').select('id, full_name, phone').in('id', employeeIds)
+      ? supabaseAdmin.from('employees').select('id, full_name, phone').in('id', employeeIds)
       : Promise.resolve({ data: [], error: null }),
     siteIds.length
-      ? supabase.from('sites').select('id, name').in('id', siteIds)
+      ? supabaseAdmin.from('sites').select('id, name').in('id', siteIds)
       : Promise.resolve({ data: [], error: null }),
   ]);
   if (employeeResult.error || siteResult.error) {

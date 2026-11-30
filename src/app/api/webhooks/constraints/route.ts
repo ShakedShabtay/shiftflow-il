@@ -1,4 +1,4 @@
-import { supabase } from '@/lib/supabase';
+import { supabaseAdmin } from '@/lib/supabase-admin';
 
 type ShiftType = 'MORNING' | 'EVENING' | 'NIGHT' | 'ALL_DAY';
 type ConstraintStatus = 'UNAVAILABLE' | 'PREFERRED';
@@ -89,7 +89,7 @@ export async function POST(request: Request) {
     );
   }
 
-  const { data: employees, error: employeeError } = await supabase
+  const { data: employees, error: employeeError } = await supabaseAdmin
     .from('employees')
     .select('id, phone, full_name');
   if (employeeError) {
@@ -124,7 +124,7 @@ export async function POST(request: Request) {
   });
 
   if (constraints.length > 0) {
-    const { error } = await supabase.from('constraints').insert(
+    const { error } = await supabaseAdmin.from('constraints').insert(
       constraints.map((constraint) => ({
         ...constraint,
         employee_id: employee.id,
