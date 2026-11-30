@@ -104,7 +104,9 @@ export async function POST(request: Request) {
   if (/(אני|לוקח|מאשר|כן)/.test(incomingText)) {
     const { data: openRequests, error: requestsError } = await supabaseAdmin
       .from('sos_requests')
-      .select('id, candidate_employee_ids, candidate_phones')
+      .select(
+        'id, assignment_id, site_id, date, shift_template_id, candidate_employee_ids, candidate_phones'
+      )
       .eq('status', 'OPEN')
       .order('created_at', { ascending: true });
     if (requestsError) {
@@ -131,6 +133,19 @@ export async function POST(request: Request) {
     });
 
     if (matchedRequest) {
+      if (
+        matchedRequest.assignment_id === null &&
+        (typeof matchedRequest.site_id !== 'string' ||
+          !isDate(matchedRequest.date) ||
+          typeof matchedRequest.shift_template_id !== 'string')
+      ) {
+        console.error('Open SOS request is missing unassigned-slot details:', matchedRequest.id);
+        return Response.json(
+          { success: false, reply: 'פרטי המשמרת חסרים. פנה למנהל האתר.' },
+          { status: 500 }
+        );
+      }
+
       const { data: claimed, error: claimError } = await supabaseAdmin.rpc(
         'claim_sos_request',
         {

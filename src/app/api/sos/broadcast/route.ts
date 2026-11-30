@@ -85,8 +85,15 @@ export async function POST(req: Request) {
   let body: unknown;
   try {
     body = await req.json();
-  } catch {
-    return Response.json({ success: false, error: 'גוף הבקשה חייב להיות JSON תקין.' }, { status: 400 });
+  } catch (error) {
+    return Response.json(
+      {
+        success: false,
+        error: 'גוף הבקשה חייב להיות JSON תקין.',
+        details: error instanceof Error ? error.message : String(error),
+      },
+      { status: 400 }
+    );
   }
   if (
     !isRecord(body) ||
@@ -95,7 +102,14 @@ export async function POST(req: Request) {
     !isDateString(body.date) ||
     !isUuid(body.shift_template_id)
   ) {
-    return Response.json({ success: false, error: 'פרטי המשמרת אינם תקינים.' }, { status: 400 });
+    return Response.json(
+      {
+        success: false,
+        error: 'פרטי המשמרת אינם תקינים.',
+        details: 'Required fields: site_id, date, and shift_template_id; assignment_id must be a UUID or null.',
+      },
+      { status: 400 }
+    );
   }
 
   let assignment: Assignment | null = null;
@@ -107,7 +121,10 @@ export async function POST(req: Request) {
       .maybeSingle();
     if (error) {
       console.error('Failed to load SOS assignment:', error);
-      return Response.json({ success: false, error: 'לא ניתן לטעון את המשמרת.' }, { status: 500 });
+      return Response.json(
+        { success: false, error: 'לא ניתן לטעון את המשמרת.', details: error.message },
+        { status: 500 }
+      );
     }
     assignment = data as Assignment | null;
   }
@@ -118,54 +135,76 @@ export async function POST(req: Request) {
       assignment.date !== body.date ||
       assignment.template_id !== body.shift_template_id)
   ) {
-    return Response.json({ success: false, error: 'פרטי המשמרת אינם תואמים לרשומה.' }, { status: 400 });
+    return Response.json(
+      {
+        success: false,
+        error: 'פרטי המשמרת אינם תואמים לרשומה.',
+        details: 'assignment_id must match site_id, date, and shift_template_id.',
+      },
+      { status: 400 }
+    );
   }
 
   const [
     { data: site, error: siteError },
     { data: template, error: templateError },
   ] = await Promise.all([
-    supabaseAdmin.from('sites').select('*').eq('id', body.site_id).maybeSingle(),
-    supabaseAdmin
-      .from('shift_templates')
-      .select('*')
-      .eq('id', body.shift_template_id)
-      .eq('site_id', body.site_id)
-      .maybeSingle(),
+    supabaseAdmin.from('sites').select('*').eq('id', body.site_id).single(),
+    supabaseAdmin.from('shift_templates').select('*').eq('id', body.shift_template_id).single(),
   ]);
-  if (siteError || templateError) {
+  if (siteError && siteError.code !== 'PGRST116') {
     console.error('Failed to load SOS site or shift template:', { siteError, templateError });
-    return Response.json({ success: false, error: 'לא ניתן לטעון את פרטי האתר או תבנית המשמרת.' }, { status: 500 });
+    return Response.json(
+      { success: false, error: 'לא ניתן לטעון את האתר.', details: siteError.message },
+      { status: 500 }
+    );
   }
-  if (!site || !template) {
-    return Response.json({ success: false, error: 'האתר או תבנית המשמרת לא נמצאו.' }, { status: 404 });
+  if (!site || siteError) {
+    return Response.json(
+      {
+        success: false,
+        error: 'האתר לא נמצא.',
+        details: siteError?.message ?? 'No site row matched site_id.',
+      },
+      { status: 404 }
+    );
+  }
+  if (templateError && templateError.code !== 'PGRST116') {
+    console.error('Failed to load SOS site or shift template:', { siteError, templateError });
+    return Response.json(
+      { success: false, error: 'לא ניתן לטעון את תבנית המשמרת.', details: templateError.message },
+      { status: 500 }
+    );
+  }
+  if (!template || templateError) {
+    return Response.json(
+      {
+        success: false,
+        error: 'תבנית המשמרת לא נמצאה.',
+        details: templateError?.message ?? 'No shift template row matched shift_template_id.',
+      },
+      { status: 404 }
+    );
+  }
+  if ((template as ShiftTemplate).site_id !== body.site_id) {
+    return Response.json(
+      {
+        success: false,
+        error: 'תבנית המשמרת אינה שייכת לאתר שנבחר.',
+        details: 'shift_template_id must belong to site_id.',
+      },
+      { status: 400 }
+    );
   }
 
-  if (!assignment) {
-    const { planned_start, planned_end } = buildShiftTimestamps(
-      body.date,
-      (template as ShiftTemplate).start_time,
-      (template as ShiftTemplate).end_time
-    );
-    const { data, error } = await supabaseAdmin
-      .from('assignments')
-      .insert({
-        site_id: body.site_id,
-        template_id: body.shift_template_id,
-        employee_id: null,
-        date: body.date,
-        planned_start,
-        planned_end,
-        status: 'OPEN_HOLE',
-      })
-      .select('*')
-      .single();
-    if (error || !data) {
-      console.error('Failed to create open SOS assignment:', error);
-      return Response.json({ success: false, error: 'לא ניתן ליצור משבצת פתוחה לבלת״ם.' }, { status: 500 });
-    }
-    assignment = data as Assignment;
-  }
+  const scheduleDate = body.date;
+  const siteId = body.site_id;
+  const shiftTemplateId = body.shift_template_id;
+  const typedSite = site as Site;
+  const typedTemplate = template as ShiftTemplate;
+  const plannedTimes = assignment
+    ? { planned_start: assignment.planned_start, planned_end: assignment.planned_end }
+    : buildShiftTimestamps(scheduleDate, typedTemplate.start_time, typedTemplate.end_time);
 
   const [
     { data: employees, error: employeesError },
@@ -173,8 +212,8 @@ export async function POST(req: Request) {
     { data: constraints, error: constraintsError },
   ] = await Promise.all([
     supabaseAdmin.from('employees').select('*').eq('is_active', true),
-    supabaseAdmin.from('assignments').select('*').eq('date', assignment.date),
-    supabaseAdmin.from('constraints').select('*').eq('date', assignment.date),
+    supabaseAdmin.from('assignments').select('*').eq('date', scheduleDate),
+    supabaseAdmin.from('constraints').select('*').eq('date', scheduleDate),
   ]);
   if (
     employeesError ||
@@ -186,10 +225,14 @@ export async function POST(req: Request) {
       dailyAssignmentsError,
       constraintsError,
     });
-    return Response.json({ success: false, error: 'לא ניתן לטעון את נתוני המשמרת.' }, { status: 500 });
+    const error = employeesError || dailyAssignmentsError || constraintsError;
+    return Response.json(
+      { success: false, error: 'לא ניתן לטעון את נתוני המשמרת.', details: error?.message },
+      { status: 500 }
+    );
   }
 
-  const bounds = getWeekBounds(assignment.date);
+  const bounds = getWeekBounds(scheduleDate);
   const { data: weekAssignments, error: weekError } = await supabaseAdmin
     .from('assignments')
     .select('*')
@@ -197,11 +240,12 @@ export async function POST(req: Request) {
     .lte('date', bounds.end);
   if (weekError) {
     console.error('Failed to load SOS weekly assignments:', weekError);
-    return Response.json({ success: false, error: 'לא ניתן לחשב שעות שבועיות למועמדים.' }, { status: 500 });
+    return Response.json(
+      { success: false, error: 'לא ניתן לחשב שעות שבועיות למועמדים.', details: weekError.message },
+      { status: 500 }
+    );
   }
 
-  const typedSite = site as Site;
-  const typedTemplate = template as ShiftTemplate;
   const typedDailyAssignments = (dailyAssignments ?? []) as Assignment[];
   const typedConstraints = (constraints ?? []) as Constraint[];
   const typedWeekAssignments = (weekAssignments ?? []) as Assignment[];
@@ -214,13 +258,13 @@ export async function POST(req: Request) {
       return checkEmployeeEligibility(
         typedEmployee,
         typedSite,
-        assignment.planned_start,
-        assignment.planned_end,
-        assignment.date,
+        plannedTimes.planned_start,
+        plannedTimes.planned_end,
+        scheduleDate,
         shiftCategory,
         typedDailyAssignments,
         typedConstraints,
-        assignment.id
+        assignment?.id
       ).eligible;
     })
     .map((employee) => {
@@ -256,17 +300,20 @@ export async function POST(req: Request) {
   const messages = uniqueCandidates.map(({ employee, phone }) => ({
     phone,
     full_name: employee.full_name,
-    message: `משמרת ${typedTemplate.name} באתר ${typedSite.name} בתאריך ${assignment.date} התפנתה. הראשון שמשיב "אני" משובץ אוטומטית.`,
+    message: `משמרת ${typedTemplate.name} באתר ${typedSite.name} בתאריך ${scheduleDate} התפנתה. הראשון שמשיב "אני" משובץ אוטומטית.`,
   }));
   const { data: requestId, error: openError } = await supabaseAdmin.rpc('open_sos_request', {
-    p_assignment_id: assignment.id,
+    p_assignment_id: assignment?.id ?? null,
+    p_site_id: siteId,
+    p_date: scheduleDate,
+    p_shift_template_id: shiftTemplateId,
     p_candidate_employee_ids: uniqueCandidates.map(({ employee }) => employee.id),
     p_candidate_phones: uniqueCandidates.map(({ phone }) => phone),
   });
   if (openError || typeof requestId !== 'string') {
     console.error('Failed to open SOS request:', openError);
     return Response.json(
-      { success: false, error: 'לא ניתן לפתוח בקשת בלת״ם למשמרת.' },
+      { success: false, error: 'לא ניתן לפתוח בקשת בלת״ם למשמרת.', details: openError?.message },
       { status: 409 }
     );
   }

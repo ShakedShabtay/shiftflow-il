@@ -670,10 +670,13 @@ export default function SchedulePage() {
       }
       if (!response.ok || data.success !== true) {
         await fetchAll();
-        showToast(
+        const errorMessage =
           typeof data.error === 'string'
             ? data.error
-            : 'לא ניתן לשלוח בקשת בלת״ם.'
+            : 'לא ניתן לשלוח בקשת בלת״ם.';
+        const details = typeof data.details === 'string' ? ` (${data.details})` : '';
+        showToast(
+          `${errorMessage}${details}`
         );
         return;
       }
