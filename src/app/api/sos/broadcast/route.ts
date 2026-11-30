@@ -1,6 +1,7 @@
 import { createClient } from '@supabase/supabase-js';
 import { supabaseAdmin } from '@/lib/supabase-admin';
 import {
+  buildShiftTimestamps,
   checkEmployeeEligibility,
   getShiftCategory,
   getWeeklyHours,
@@ -23,6 +24,15 @@ function isUuid(value: unknown): value is string {
   return (
     typeof value === 'string' &&
     /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(value)
+  );
+}
+
+function isDateString(value: unknown): value is string {
+  return (
+    typeof value === 'string' &&
+    /^\d{4}-\d{2}-\d{2}$/.test(value) &&
+    !Number.isNaN(Date.parse(`${value}T00:00:00.000Z`)) &&
+    new Date(`${value}T00:00:00.000Z`).toISOString().slice(0, 10) === value
   );
 }
 
@@ -78,44 +88,100 @@ export async function POST(req: Request) {
   } catch {
     return Response.json({ success: false, error: 'גוף הבקשה חייב להיות JSON תקין.' }, { status: 400 });
   }
-  if (!isRecord(body) || !isUuid(body.assignment_id)) {
-    return Response.json({ success: false, error: 'מזהה המשמרת אינו תקין.' }, { status: 400 });
+  if (
+    !isRecord(body) ||
+    (body.assignment_id !== null && body.assignment_id !== undefined && !isUuid(body.assignment_id)) ||
+    !isUuid(body.site_id) ||
+    !isDateString(body.date) ||
+    !isUuid(body.shift_template_id)
+  ) {
+    return Response.json({ success: false, error: 'פרטי המשמרת אינם תקינים.' }, { status: 400 });
   }
 
-  const { data: assignment, error: assignmentError } = await supabaseAdmin
-    .from('assignments')
-    .select('*')
-    .eq('id', body.assignment_id)
-    .single();
-  if (assignmentError || !assignment) {
-    return Response.json({ success: false, error: 'המשמרת לא נמצאה.' }, { status: 404 });
+  let assignment: Assignment | null = null;
+  if (isUuid(body.assignment_id)) {
+    const { data, error } = await supabaseAdmin
+      .from('assignments')
+      .select('*')
+      .eq('id', body.assignment_id)
+      .maybeSingle();
+    if (error) {
+      console.error('Failed to load SOS assignment:', error);
+      return Response.json({ success: false, error: 'לא ניתן לטעון את המשמרת.' }, { status: 500 });
+    }
+    assignment = data as Assignment | null;
+  }
+
+  if (
+    assignment &&
+    (assignment.site_id !== body.site_id ||
+      assignment.date !== body.date ||
+      assignment.template_id !== body.shift_template_id)
+  ) {
+    return Response.json({ success: false, error: 'פרטי המשמרת אינם תואמים לרשומה.' }, { status: 400 });
   }
 
   const [
     { data: site, error: siteError },
     { data: template, error: templateError },
+  ] = await Promise.all([
+    supabaseAdmin.from('sites').select('*').eq('id', body.site_id).maybeSingle(),
+    supabaseAdmin
+      .from('shift_templates')
+      .select('*')
+      .eq('id', body.shift_template_id)
+      .eq('site_id', body.site_id)
+      .maybeSingle(),
+  ]);
+  if (siteError || templateError) {
+    console.error('Failed to load SOS site or shift template:', { siteError, templateError });
+    return Response.json({ success: false, error: 'לא ניתן לטעון את פרטי האתר או תבנית המשמרת.' }, { status: 500 });
+  }
+  if (!site || !template) {
+    return Response.json({ success: false, error: 'האתר או תבנית המשמרת לא נמצאו.' }, { status: 404 });
+  }
+
+  if (!assignment) {
+    const { planned_start, planned_end } = buildShiftTimestamps(
+      body.date,
+      (template as ShiftTemplate).start_time,
+      (template as ShiftTemplate).end_time
+    );
+    const { data, error } = await supabaseAdmin
+      .from('assignments')
+      .insert({
+        site_id: body.site_id,
+        template_id: body.shift_template_id,
+        employee_id: null,
+        date: body.date,
+        planned_start,
+        planned_end,
+        status: 'OPEN_HOLE',
+      })
+      .select('*')
+      .single();
+    if (error || !data) {
+      console.error('Failed to create open SOS assignment:', error);
+      return Response.json({ success: false, error: 'לא ניתן ליצור משבצת פתוחה לבלת״ם.' }, { status: 500 });
+    }
+    assignment = data as Assignment;
+  }
+
+  const [
     { data: employees, error: employeesError },
     { data: dailyAssignments, error: dailyAssignmentsError },
     { data: constraints, error: constraintsError },
   ] = await Promise.all([
-    supabaseAdmin.from('sites').select('*').eq('id', assignment.site_id).single(),
-    supabaseAdmin.from('shift_templates').select('*').eq('id', assignment.template_id).single(),
     supabaseAdmin.from('employees').select('*').eq('is_active', true),
     supabaseAdmin.from('assignments').select('*').eq('date', assignment.date),
     supabaseAdmin.from('constraints').select('*').eq('date', assignment.date),
   ]);
   if (
-    siteError ||
-    templateError ||
     employeesError ||
     dailyAssignmentsError ||
-    constraintsError ||
-    !site ||
-    !template
+    constraintsError
   ) {
     console.error('Failed to load SOS shift data:', {
-      siteError,
-      templateError,
       employeesError,
       dailyAssignmentsError,
       constraintsError,

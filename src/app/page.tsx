@@ -631,9 +631,15 @@ export default function SchedulePage() {
     await fetchAll();
   };
 
-  const handleSosBroadcast = async (slot: Assignment) => {
-    if (sosBusySlotIds.includes(slot.id)) return;
-    setSosBusySlotIds((current) => [...current, slot.id]);
+  const handleSosBroadcast = async (
+    slot: Assignment | null,
+    siteId: string,
+    date: string,
+    templateId: string
+  ) => {
+    const busyId = slot?.id ?? `${siteId}:${date}:${templateId}`;
+    if (sosBusySlotIds.includes(busyId)) return;
+    setSosBusySlotIds((current) => [...current, busyId]);
     try {
       const {
         data: { session },
@@ -649,14 +655,21 @@ export default function SchedulePage() {
           'Content-Type': 'application/json',
           Authorization: `Bearer ${session.access_token}`,
         },
-        body: JSON.stringify({ assignment_id: slot.id }),
+        body: JSON.stringify({
+          assignment_id: slot?.id || null,
+          site_id: siteId,
+          date,
+          shift_template_id: templateId,
+        }),
       });
       const data: unknown = await response.json();
       if (!isRecord(data)) {
+        await fetchAll();
         showToast('השרת החזיר תשובה לא תקינה לבקשת הבלת״ם.');
         return;
       }
       if (!response.ok || data.success !== true) {
+        await fetchAll();
         showToast(
           typeof data.error === 'string'
             ? data.error
@@ -675,7 +688,7 @@ export default function SchedulePage() {
         }`
       );
     } finally {
-      setSosBusySlotIds((current) => current.filter((id) => id !== slot.id));
+      setSosBusySlotIds((current) => current.filter((id) => id !== busyId));
     }
   };
 
@@ -935,6 +948,8 @@ export default function SchedulePage() {
                       const cellSlots = weekAssignments.filter(
                         (a) => a.template_id === tpl.id && a.date === dateStr
                       );
+                      const hasMissingSlots = cellSlots.length < (tpl.required_headcount || 1);
+                      const uncreatedSlotBusyId = `${site.id}:${dateStr}:${tpl.id}`;
 
                       return (
                         <td key={dateStr} className="p-2 border-l border-slate-200 align-top min-w-[130px]">
@@ -1010,7 +1025,7 @@ export default function SchedulePage() {
                                     </div>
                                     <button
                                       type="button"
-                                      onClick={() => void handleSosBroadcast(slot)}
+                                      onClick={() => void handleSosBroadcast(slot, site.id, dateStr, tpl.id)}
                                       disabled={sosBusySlotIds.includes(slot.id)}
                                       className="w-full rounded-md border border-orange-200 px-2 py-1 text-[10px] font-medium text-orange-800 hover:bg-orange-50 disabled:cursor-wait disabled:opacity-50"
                                     >
@@ -1021,6 +1036,18 @@ export default function SchedulePage() {
                                   </div>
                                 );
                               })}
+                              {hasMissingSlots && (
+                                <button
+                                  type="button"
+                                  onClick={() => void handleSosBroadcast(null, site.id, dateStr, tpl.id)}
+                                  disabled={sosBusySlotIds.includes(uncreatedSlotBusyId)}
+                                  className="w-full rounded-md border border-dashed border-orange-300 px-2 py-1 text-[10px] font-medium text-orange-800 hover:bg-orange-50 disabled:cursor-wait disabled:opacity-50"
+                                >
+                                  {sosBusySlotIds.includes(uncreatedSlotBusyId)
+                                    ? 'מאתר מועמדים…'
+                                    : 'מצא מחליף למשבצת חסרה (בלת״ם)'}
+                                </button>
+                              )}
                               <button
                                 type="button"
                                 onClick={() => void handleAddExtraSlot(tpl, dateStr)}
