@@ -545,7 +545,7 @@ export default function SchedulePage() {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
-          Authorization: `Bearer ${session.access_token}`,
+          Authorization: `Bearer ${session?.access_token || ''}`,
         },
         body: JSON.stringify({ weekStart: weekDates[0], weekEnd: weekDates[6] }),
       });

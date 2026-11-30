@@ -44,7 +44,7 @@ export async function POST(req: Request) {
     return Response.json({ error: 'חסר אסימון התחברות' }, { status: 401 });
   }
 
-  const token = authHeader.replace('Bearer ', '').trim();
+  const token = authHeader.slice('Bearer '.length).trim();
   const supabaseAuth = createClient(
     process.env.NEXT_PUBLIC_SUPABASE_URL!,
     process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY!
@@ -54,7 +54,14 @@ export async function POST(req: Request) {
     error: authError,
   } = await supabaseAuth.auth.getUser(token);
   if (authError || !user) {
-    return Response.json({ error: 'פג תוקף ההתחברות, נא להתחבר מחדש' }, { status: 401 });
+    return Response.json(
+      {
+        error: authError?.message
+          ? `פג תוקף ההתחברות, נא להתחבר מחדש: ${authError.message}`
+          : 'פג תוקף ההתחברות, נא להתחבר מחדש',
+      },
+      { status: 401 }
+    );
   }
 
   const webhookUrl = process.env.N8N_OUTBOUND_WEBHOOK_URL?.trim();
