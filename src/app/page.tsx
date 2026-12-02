@@ -67,6 +67,12 @@ function getWeekDates(weekOffset: number): string[] {
   });
 }
 
+function addDaysToDateStr(dateStr: string, days: number): string {
+  const d = new Date(`${dateStr}T12:00:00.000Z`);
+  d.setUTCDate(d.getUTCDate() + days);
+  return d.toISOString().split('T')[0];
+}
+
 export default function SchedulePage() {
   const [mounted, setMounted] = useState(false);
   const [weekOffset, setWeekOffset] = useState(0);
@@ -98,13 +104,16 @@ export default function SchedulePage() {
   };
 
   const fetchAll = useCallback(async () => {
+    const currentWeek = getWeekDates(weekOffset);
+    const startStr = addDaysToDateStr(currentWeek[0], -14);
+    const endStr = addDaysToDateStr(currentWeek[6], 14);
     setLoading(true);
     const [sRes, tRes, eRes, cRes, aRes] = await Promise.all([
       supabase.from('sites').select('*').eq('is_active', true),
       supabase.from('shift_templates').select('*'),
       supabase.from('employees').select('*').eq('is_active', true),
-      supabase.from('constraints').select('*'),
-      supabase.from('assignments').select('*'),
+      supabase.from('constraints').select('*').gte('date', startStr).lte('date', endStr),
+      supabase.from('assignments').select('*').gte('date', startStr).lte('date', endStr),
     ]);
     if (sRes.data) {
       setSites(sRes.data);
@@ -119,7 +128,7 @@ export default function SchedulePage() {
     if (cRes.data) setConstraints(cRes.data);
     if (aRes.data) setAssignments(aRes.data);
     setLoading(false);
-  }, []);
+  }, [weekOffset]);
 
   useEffect(() => {
     fetchAll();
