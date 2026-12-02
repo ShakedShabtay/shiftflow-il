@@ -91,7 +91,7 @@ export default function AppShell({ children }: { children: ReactNode }) {
       </aside>
       <nav
         aria-label="ניווט ראשי"
-        className="fixed bottom-0 inset-x-0 z-40 flex border-t border-slate-200 bg-white/95 pb-[env(safe-area-inset-bottom)] backdrop-blur md:hidden"
+        className="fixed bottom-0 inset-x-0 z-50 flex items-center justify-around overflow-x-auto border-t border-slate-200 bg-white/95 pb-[env(safe-area-inset-bottom)] backdrop-blur md:hidden"
       >
         {[
           { href: '/', label: 'לוח', Icon: Calendar },
@@ -108,7 +108,7 @@ export default function AppShell({ children }: { children: ReactNode }) {
               key={href}
               href={href}
               aria-current={isActive ? 'page' : undefined}
-              className={`flex min-h-[56px] min-w-0 flex-1 flex-col items-center justify-center gap-1 px-1 text-[10px] font-medium ${
+              className={`relative z-10 shrink-0 min-w-[64px] flex flex-col items-center justify-center py-2 px-2 text-xs gap-1 font-medium ${
                 isActive ? 'text-blue-700' : 'text-slate-500'
               }`}
             >
@@ -117,16 +117,16 @@ export default function AppShell({ children }: { children: ReactNode }) {
             </Link>
           );
         })}
-        <button
-          type="button"
-          onClick={() => void handleSignOut()}
-          disabled={signingOut}
-          className="flex min-h-[56px] min-w-0 flex-1 flex-col items-center justify-center gap-1 px-1 text-[10px] font-medium text-slate-500 disabled:opacity-50"
-        >
-          <LogOut className="h-5 w-5" />
-          <span>{signingOut ? 'מתנתק…' : 'יציאה'}</span>
-        </button>
       </nav>
+      <button
+        type="button"
+        onClick={() => void handleSignOut()}
+        disabled={signingOut}
+        className="fixed left-3 top-3 z-50 flex min-h-[44px] items-center gap-2 rounded-lg border border-slate-200 bg-white/95 px-3 text-sm font-medium text-slate-700 shadow-sm backdrop-blur disabled:opacity-50 md:hidden"
+      >
+        <LogOut className="h-4 w-4" />
+        {signingOut ? 'מתנתק…' : 'התנתק'}
+      </button>
       {signOutError && (
         <p
           role="alert"
@@ -135,7 +135,7 @@ export default function AppShell({ children }: { children: ReactNode }) {
           {signOutError}
         </p>
       )}
-      <main className="flex-1 overflow-x-auto p-6 pb-24 md:pb-8">{children}</main>
+      <main className="flex-1 overflow-x-auto p-6 pt-16 pb-24 md:p-6 md:pb-8">{children}</main>
     </div>
   );
 }

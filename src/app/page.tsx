@@ -750,14 +750,14 @@ export default function SchedulePage() {
 
       {/* Header & Actions */}
       <div className="flex flex-wrap items-center justify-between gap-4 bg-white p-5 rounded-xl border border-slate-200 shadow-sm">
-        <div className="flex items-center gap-3">
+        <div className="flex w-full items-center justify-between gap-2 md:w-auto md:justify-start md:gap-3">
           <button
             onClick={() => setWeekOffset((w) => w - 1)}
-            className="p-2 rounded-lg border border-slate-200 hover:bg-slate-100"
+            className="shrink-0 p-2 rounded-lg border border-slate-200 hover:bg-slate-100"
           >
             <ChevronRight className="w-5 h-5" />
           </button>
-          <div className="text-center min-w-[200px]">
+          <div className="min-w-0 flex-1 text-center md:min-w-[200px] md:flex-none">
             <h2 className="text-lg font-bold">
               שבוע {weekDates[0].slice(5)} עד {weekDates[6].slice(5)}
             </h2>
@@ -767,7 +767,7 @@ export default function SchedulePage() {
           </div>
           <button
             onClick={() => setWeekOffset((w) => w + 1)}
-            className="p-2 rounded-lg border border-slate-200 hover:bg-slate-100"
+            className="shrink-0 p-2 rounded-lg border border-slate-200 hover:bg-slate-100"
           >
             <ChevronLeft className="w-5 h-5" />
           </button>
@@ -941,7 +941,7 @@ export default function SchedulePage() {
       ) : (
         <>
           <div className="space-y-4 md:hidden">
-            <div className="flex gap-2 overflow-x-auto pb-1">
+            <div className="flex w-full overflow-x-auto gap-2 pb-2 touch-pan-x">
               {weekDates.map((dateStr, dayIdx) => {
                 const hasOpenSlot = weekAssignments.some(
                   (assignment) => assignment.date === dateStr && assignment.status === 'OPEN_HOLE'
@@ -953,7 +953,7 @@ export default function SchedulePage() {
                     type="button"
                     onClick={() => setSelectedMobileDayIdx(dayIdx)}
                     aria-pressed={isSelected}
-                    className={`relative flex min-h-[56px] min-w-[4.25rem] flex-col items-center justify-center rounded-xl border px-3 text-sm ${
+                    className={`relative shrink-0 min-w-[72px] flex min-h-[56px] flex-col items-center justify-center py-2 px-3 rounded-xl border text-sm ${
                       isSelected
                         ? 'border-blue-600 bg-blue-600 font-semibold text-white'
                         : 'border-slate-200 bg-white text-slate-700'
