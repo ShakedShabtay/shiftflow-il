@@ -1,0 +1,17 @@
+{
+  "name": "ShiftFlow IL - ניהול משמרות ואבטחה",
+  "short_name": "ShiftFlow IL",
+  "dir": "rtl",
+  "lang": "he",
+  "start_url": "/",
+  "display": "standalone",
+  "background_color": "#f8fafc",
+  "theme_color": "#0f172a",
+  "icons": [
+    {
+      "src": "/window.svg",
+      "sizes": "any",
+      "type": "image/svg+xml"
+    }
+  ]
+}

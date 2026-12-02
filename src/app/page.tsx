@@ -76,7 +76,11 @@ function addDaysToDateStr(dateStr: string, days: number): string {
 export default function SchedulePage() {
   const [mounted, setMounted] = useState(false);
   const [weekOffset, setWeekOffset] = useState(0);
-  useEffect(() => { setMounted(true); }, []);
+  const [selectedMobileDayIdx, setSelectedMobileDayIdx] = useState(0);
+  useEffect(() => {
+    setSelectedMobileDayIdx(new Date().getDay());
+    setMounted(true);
+  }, []);
   const [sites, setSites] = useState<Site[]>([]);
   const [templates, setTemplates] = useState<ShiftTemplate[]>([]);
   const [employees, setEmployees] = useState<Employee[]>([]);
@@ -728,13 +732,18 @@ export default function SchedulePage() {
     );
     return res.hasRestOrOverlapIssue;
   }).length;
+  const mobileDayTemplates = sites.flatMap((site) =>
+    templates
+      .filter((template) => template.site_id === site.id && template.days_of_week.includes(selectedMobileDayIdx))
+      .map((template) => ({ site, template }))
+  );
 
   if (!mounted) return <div className="p-8 text-slate-500">טוען לוח משמרות...</div>;
 
   return (
     <div className="space-y-6">
       {toast && (
-        <div className="fixed bottom-6 left-6 bg-slate-900 text-white px-5 py-3 rounded-xl shadow-lg z-50 text-sm font-medium border border-slate-700">
+        <div className="fixed bottom-20 left-6 bg-slate-900 text-white px-5 py-3 rounded-xl shadow-lg z-50 text-sm font-medium border border-slate-700 md:bottom-6">
           {toast}
         </div>
       )}
@@ -930,7 +939,162 @@ export default function SchedulePage() {
           <p className="text-sm text-slate-500">לחץ על &quot;טען נתוני דמה לבדיקה&quot; למעלה כדי להתחיל תוך שנייה.</p>
         </div>
       ) : (
-        <div className="bg-white rounded-xl border border-slate-200 shadow-sm overflow-x-auto">
+        <>
+          <div className="space-y-4 md:hidden">
+            <div className="flex gap-2 overflow-x-auto pb-1">
+              {weekDates.map((dateStr, dayIdx) => {
+                const hasOpenSlot = weekAssignments.some(
+                  (assignment) => assignment.date === dateStr && assignment.status === 'OPEN_HOLE'
+                );
+                const isSelected = selectedMobileDayIdx === dayIdx;
+                return (
+                  <button
+                    key={dateStr}
+                    type="button"
+                    onClick={() => setSelectedMobileDayIdx(dayIdx)}
+                    aria-pressed={isSelected}
+                    className={`relative flex min-h-[56px] min-w-[4.25rem] flex-col items-center justify-center rounded-xl border px-3 text-sm ${
+                      isSelected
+                        ? 'border-blue-600 bg-blue-600 font-semibold text-white'
+                        : 'border-slate-200 bg-white text-slate-700'
+                    }`}
+                  >
+                    {hasOpenSlot && (
+                      <span className="absolute right-2 top-2 h-2 w-2 rounded-full bg-red-500" aria-label="יש משמרת פתוחה" />
+                    )}
+                    <span>{DAY_NAMES[dayIdx]}</span>
+                    <span className={`text-xs ${isSelected ? 'text-blue-100' : 'text-slate-500'}`}>
+                      {dateStr.slice(5).split('-').reverse().join('/')}
+                    </span>
+                  </button>
+                );
+              })}
+            </div>
+
+            {mobileDayTemplates.length === 0 ? (
+              <div className="rounded-xl border border-slate-200 bg-white p-5 text-center text-sm text-slate-500">
+                אין תבניות משמרת פעילות ביום זה.
+              </div>
+            ) : (
+              mobileDayTemplates.map(({ site, template }) => {
+                const dateStr = weekDates[selectedMobileDayIdx];
+                const cellSlots = weekAssignments.filter(
+                  (assignment) => assignment.template_id === template.id && assignment.date === dateStr
+                );
+                const hasMissingSlots = cellSlots.length < (template.required_headcount || 1);
+                const uncreatedSlotBusyId = `${site.id}:${dateStr}:${template.id}`;
+
+                return (
+                  <section key={template.id} className="space-y-3 rounded-xl border border-slate-200 bg-white p-4 shadow-sm">
+                    <div className="border-b border-slate-100 pb-2">
+                      <h3 className="font-bold text-slate-900">{site.name}</h3>
+                      <p className="mt-1 text-sm font-medium text-blue-700">{template.name}</p>
+                      <p className="text-xs text-slate-500">
+                        {template.start_time}–{template.end_time} · תקן: {template.required_headcount} עובדים
+                      </p>
+                    </div>
+
+                    {cellSlots.length === 0 && (
+                      <p className="text-center text-sm text-slate-400">לא יוצרו משמרות</p>
+                    )}
+                    {cellSlots.map((slot) => {
+                      const employee = employees.find((candidate) => candidate.id === slot.employee_id);
+                      const check = employee
+                        ? checkEmployeeEligibility(
+                            employee,
+                            site,
+                            slot.planned_start,
+                            slot.planned_end,
+                            slot.date,
+                            getShiftCategory(template.start_time),
+                            assignments,
+                            constraints,
+                            slot.id
+                          )
+                        : null;
+                      const isViolation = check && !check.eligible;
+
+                      return (
+                        <div key={slot.id} className="space-y-2 rounded-lg border border-slate-100 p-3">
+                          <div className="flex items-start gap-2">
+                            <button
+                              type="button"
+                              onClick={() => setSelectedSlot(slot)}
+                              title={isViolation ? check.reasons.join(' | ') : undefined}
+                              className={`min-h-[44px] min-w-0 flex-1 rounded-lg border p-3 text-right text-sm ${
+                                !employee
+                                  ? 'border-dashed border-red-400 bg-red-50 text-red-700'
+                                  : isViolation
+                                    ? 'border-2 border-red-600 bg-red-50 font-semibold text-red-900'
+                                    : slot.status === 'PUBLISHED'
+                                      ? 'border-emerald-300 bg-emerald-50 text-emerald-950'
+                                      : 'border-blue-200 bg-blue-50 text-blue-950'
+                              }`}
+                            >
+                              <span className="flex items-center justify-between gap-2">
+                                <span className="truncate">
+                                  {employee ? employee.full_name : 'משמרת פתוחה'}
+                                  {employee && slot.status === 'PUBLISHED' ? ' · פורסמה' : ''}
+                                </span>
+                                {isViolation && <AlertTriangle className="h-4 w-4 shrink-0 text-red-600" />}
+                              </span>
+                              {isViolation && (
+                                <span className="mt-1 block text-xs text-red-600">
+                                  {check.reasons[0]}
+                                </span>
+                              )}
+                            </button>
+                            {!slot.employee_id && (
+                              <button
+                                type="button"
+                                onClick={() => void handleDeleteOpenSlot(slot)}
+                                disabled={busySlotIds.includes(slot.id)}
+                                aria-label={`מחיקת משבצת פתוחה של ${template.name} בתאריך ${dateStr}`}
+                                className="flex min-h-[44px] min-w-[44px] items-center justify-center rounded-lg text-slate-500 hover:bg-red-100 hover:text-red-700 disabled:opacity-40"
+                              >
+                                ×
+                              </button>
+                            )}
+                          </div>
+                          <button
+                            type="button"
+                            onClick={() => void handleSosBroadcast(slot, site.id, dateStr, template.id)}
+                            disabled={sosBusySlotIds.includes(slot.id)}
+                            className="min-h-[44px] w-full rounded-lg border border-orange-200 px-3 py-2 text-sm font-medium text-orange-800 hover:bg-orange-50 disabled:cursor-wait disabled:opacity-50"
+                          >
+                            {sosBusySlotIds.includes(slot.id) ? 'מאתר מועמדים…' : 'מצא מחליף (בלת״ם)'}
+                          </button>
+                        </div>
+                      );
+                    })}
+
+                    {hasMissingSlots && (
+                      <button
+                        type="button"
+                        onClick={() => void handleSosBroadcast(null, site.id, dateStr, template.id)}
+                        disabled={sosBusySlotIds.includes(uncreatedSlotBusyId)}
+                        className="min-h-[44px] w-full rounded-lg border border-dashed border-orange-300 px-3 py-2 text-sm font-medium text-orange-800 hover:bg-orange-50 disabled:cursor-wait disabled:opacity-50"
+                      >
+                        {sosBusySlotIds.includes(uncreatedSlotBusyId)
+                          ? 'מאתר מועמדים…'
+                          : 'מצא מחליף למשבצת חסרה (בלת״ם)'}
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      onClick={() => void handleAddExtraSlot(template, dateStr)}
+                      disabled={busySlotIds.includes(`${template.id}:${dateStr}`)}
+                      className="min-h-[44px] w-full rounded-lg border border-dashed border-blue-300 px-3 py-2 text-sm font-medium text-blue-700 hover:bg-blue-50 disabled:cursor-wait disabled:opacity-50"
+                    >
+                      + הוסף תקן
+                    </button>
+                  </section>
+                );
+              })
+            )}
+          </div>
+
+        <div className="hidden bg-white rounded-xl border border-slate-200 shadow-sm overflow-x-auto md:block">
           <table className="w-full border-collapse min-w-[1000px]">
             <thead>
               <tr className="bg-slate-100 border-b border-slate-200 text-right">
@@ -1079,6 +1243,7 @@ export default function SchedulePage() {
             </tbody>
           </table>
         </div>
+        </>
       )}
 
       <section className="space-y-4 rounded-xl border border-sky-200 bg-white p-5 shadow-sm" dir="rtl">
@@ -1145,8 +1310,8 @@ export default function SchedulePage() {
           });
 
         return (
-          <div className="fixed inset-0 bg-black/50 flex items-center justify-center z-50 p-4">
-            <div className="bg-white rounded-2xl max-w-lg w-full p-6 shadow-xl space-y-4 max-h-[85vh] flex flex-col">
+          <div className="fixed inset-0 bg-black/50 flex items-end justify-center z-50 p-4 sm:items-center">
+            <div className="bg-white rounded-t-2xl sm:rounded-2xl max-w-lg w-full p-6 shadow-xl space-y-4 max-h-[85dvh] sm:max-h-[85vh] flex flex-col">
               <div className="flex items-center justify-between border-b pb-3">
                 <div>
                   <h3 className="font-bold text-lg">שיבוץ עובד למשמרת</h3>
