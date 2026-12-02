@@ -33,6 +33,7 @@ import {
 } from 'lucide-react';
 
 const DAY_NAMES = ['ראשון', 'שני', 'שלישי', 'רביעי', 'חמישי', 'שישי', 'שבת'];
+const DAY_INITIALS = ['א׳', 'ב׳', 'ג׳', 'ד׳', 'ה׳', 'ו׳', 'ש׳'];
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
@@ -941,7 +942,7 @@ export default function SchedulePage() {
       ) : (
         <>
           <div className="space-y-4 md:hidden">
-            <div className="flex w-full overflow-x-auto gap-2 pb-2 touch-pan-x">
+            <div className="grid grid-cols-7 gap-1 w-full">
               {weekDates.map((dateStr, dayIdx) => {
                 const hasOpenSlot = weekAssignments.some(
                   (assignment) => assignment.date === dateStr && assignment.status === 'OPEN_HOLE'
@@ -953,19 +954,17 @@ export default function SchedulePage() {
                     type="button"
                     onClick={() => setSelectedMobileDayIdx(dayIdx)}
                     aria-pressed={isSelected}
-                    className={`relative shrink-0 min-w-[72px] flex min-h-[56px] flex-col items-center justify-center py-2 px-3 rounded-xl border text-sm ${
+                    className={`min-w-0 flex min-h-[56px] flex-col items-center justify-center py-2 px-0.5 rounded-xl border transition ${
                       isSelected
                         ? 'border-blue-600 bg-blue-600 font-semibold text-white'
                         : 'border-slate-200 bg-white text-slate-700'
                     }`}
                   >
-                    {hasOpenSlot && (
-                      <span className="absolute right-2 top-2 h-2 w-2 rounded-full bg-red-500" aria-label="יש משמרת פתוחה" />
-                    )}
-                    <span>{DAY_NAMES[dayIdx]}</span>
-                    <span className={`text-xs ${isSelected ? 'text-blue-100' : 'text-slate-500'}`}>
+                    <span className="text-sm">{DAY_INITIALS[dayIdx]}</span>
+                    <span className={`text-[11px] font-bold ${isSelected ? 'text-blue-100' : 'text-slate-500'}`}>
                       {dateStr.slice(5).split('-').reverse().join('/')}
                     </span>
+                    {hasOpenSlot && <span className="mt-1 w-1.5 h-1.5 rounded-full bg-red-500" aria-label="יש משמרת פתוחה" />}
                   </button>
                 );
               })}
