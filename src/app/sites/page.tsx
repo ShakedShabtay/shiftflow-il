@@ -1,9 +1,247 @@
 'use client';
 
 import { useEffect, useState } from 'react';
+import Image from 'next/image';
 import { supabase } from '@/lib/supabase';
 import { Site, ShiftTemplate } from '@/lib/scheduler';
-import { Minus, Plus, Trash2 } from 'lucide-react';
+import { Copy, MapPin, Minus, Plus, Trash2, Upload, X } from 'lucide-react';
+
+function SiteDossier({ site, onClose, onSaved }: {
+  site: Site;
+  onClose: () => void;
+  onSaved: (site: Site) => void;
+}) {
+  const [editing, setEditing] = useState(false);
+  const [draft, setDraft] = useState(site);
+  const [assetUrls, setAssetUrls] = useState<Record<string, string>>({});
+  const [saving, setSaving] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const [copied, setCopied] = useState<string | null>(null);
+
+  useEffect(() => {
+    let active = true;
+    void Promise.all(
+      (draft.asset_paths ?? []).map(async (path) => {
+        const { data, error: signedUrlError } = await supabase.storage
+          .from('site-assets')
+          .createSignedUrl(path, 3600);
+        if (signedUrlError) throw signedUrlError;
+        return [path, data.signedUrl] as const;
+      })
+    )
+      .then((entries) => {
+        if (active) setAssetUrls(Object.fromEntries(entries));
+      })
+      .catch((cause: unknown) => {
+        if (active) setError(`טעינת תמונות האתר נכשלה: ${cause instanceof Error ? cause.message : 'שגיאה לא צפויה.'}`);
+      });
+    return () => {
+      active = false;
+    };
+  }, [draft.asset_paths]);
+
+  const copyValue = async (label: string, value: string) => {
+    try {
+      await navigator.clipboard.writeText(value);
+      setCopied(label);
+      window.setTimeout(() => setCopied(null), 2000);
+    } catch (cause) {
+      setError(`העתקת ${label} נכשלה: ${cause instanceof Error ? cause.message : 'בדוק את הרשאת הלוח בדפדפן.'}`);
+    }
+  };
+
+  const save = async (event: React.FormEvent) => {
+    event.preventDefault();
+    setSaving(true);
+    setError(null);
+    const { error: saveError } = await supabase
+      .from('sites')
+      .update({
+        address: draft.address,
+        gate_code: draft.gate_code,
+        alarm_code: draft.alarm_code,
+        procedures: draft.procedures,
+        contacts: draft.contacts,
+        asset_paths: draft.asset_paths,
+        latitude: draft.latitude,
+        longitude: draft.longitude,
+        geofence_radius_meters: draft.geofence_radius_meters,
+      })
+      .eq('id', site.id);
+    setSaving(false);
+    if (saveError) {
+      setError(`שמירת תיק האתר נכשלה: ${saveError.message}`);
+      return;
+    }
+    onSaved(draft);
+    setEditing(false);
+  };
+
+  const setField = <K extends keyof Site>(key: K, value: Site[K]) => {
+    setDraft((current) => ({ ...current, [key]: value }));
+  };
+
+  const captureLocation = () => {
+    if (!navigator.geolocation) {
+      setError('המכשיר אינו תומך בקבלת מיקום GPS.');
+      return;
+    }
+    navigator.geolocation.getCurrentPosition(
+      ({ coords }) => {
+        setField('latitude', coords.latitude);
+        setField('longitude', coords.longitude);
+      },
+      (cause) => setError(`קבלת מיקום נכשלה: ${cause.message}`),
+      { enableHighAccuracy: true, timeout: 15000 }
+    );
+  };
+
+  const uploadAssets = async (event: React.ChangeEvent<HTMLInputElement>) => {
+    const files = Array.from(event.target.files ?? []);
+    event.target.value = '';
+    if (!files.length) return;
+    const { data: { user }, error: userError } = await supabase.auth.getUser();
+    if (userError || !user) {
+      setError(`נדרשת התחברות להעלאת תמונות${userError ? `: ${userError.message}` : '.'}`);
+      return;
+    }
+    setError(null);
+    for (const file of files) {
+      const safeName = file.name.trim().replace(/[^a-zA-Z0-9._-]/g, '_') || 'asset';
+      const path = `${user.id}/${site.id}/${Date.now()}_${safeName}`;
+      const { error: uploadError } = await supabase.storage.from('site-assets').upload(path, file);
+      if (uploadError) {
+        setError(`העלאת ${file.name} נכשלה: ${uploadError.message}`);
+        return;
+      }
+      const { data, error: signedUrlError } = await supabase.storage
+        .from('site-assets')
+        .createSignedUrl(path, 3600);
+      if (signedUrlError) {
+        setError(`יצירת קישור לתמונה נכשלה: ${signedUrlError.message}`);
+        return;
+      }
+      setDraft((current) => ({ ...current, asset_paths: [...current.asset_paths, path] }));
+      setAssetUrls((current) => ({ ...current, [path]: data.signedUrl }));
+    }
+  };
+
+  return (
+    <div className="fixed inset-0 z-[60] flex items-end justify-center bg-slate-950/50 p-4 sm:items-center">
+      <section role="dialog" aria-modal="true" aria-labelledby="site-dossier-title" className="w-full max-w-2xl max-h-[90dvh] overflow-y-auto rounded-t-2xl bg-white p-4 shadow-2xl sm:rounded-2xl sm:p-6">
+        <header className="mb-5 flex flex-wrap items-start justify-between gap-3">
+          <div>
+            <h2 id="site-dossier-title" className="text-xl font-bold">תיק אתר / מנהל · {site.name}</h2>
+            <p className="mt-1 text-sm text-slate-500">{editing ? 'מצב עריכה' : 'תצוגת שטח'}</p>
+          </div>
+          <div className="flex flex-wrap gap-2">
+            <button type="button" onClick={() => setEditing((value) => !value)} className="rounded-lg border px-3 py-2 text-sm font-medium hover:bg-slate-50">
+              {editing ? 'תצוגת שטח' : 'עריכה'}
+            </button>
+            <button type="button" onClick={onClose} aria-label="סגירת תיק אתר" className="rounded-lg p-2 text-slate-500 hover:bg-slate-100"><X className="h-5 w-5" /></button>
+          </div>
+        </header>
+
+        {error && <p role="alert" className="mb-4 rounded-lg border border-red-200 bg-red-50 p-3 text-sm text-red-800">{error}</p>}
+        <form onSubmit={save} className="space-y-4">
+          <div className="grid grid-cols-1 gap-3 md:grid-cols-2">
+            {([
+              ['address', 'כתובת'],
+              ['gate_code', 'קוד שער'],
+              ['alarm_code', 'קוד אזעקה'],
+            ] as const).map(([key, label]) => (
+              <div key={key} className={key === 'address' ? 'sm:col-span-2' : ''}>
+                <label className="mb-1 block text-xs font-semibold text-slate-600">{label}</label>
+                {editing ? (
+                  <input value={draft[key] ?? ''} onChange={(event) => setField(key, event.target.value)} className="w-full rounded-lg border border-slate-300 px-3 py-2" />
+                ) : (
+                  <div className="flex min-w-0 items-center gap-2 rounded-lg bg-slate-50 p-3">
+                    <span className="min-w-0 flex-1 break-words" dir={key === 'address' ? 'rtl' : 'ltr'}>{draft[key] || 'לא הוגדר'}</span>
+                    {draft[key] && <button type="button" onClick={() => void copyValue(label, draft[key] ?? '')} className="shrink-0 rounded-md border bg-white px-2 py-1 text-xs">{copied === label ? 'הועתק' : <><Copy className="ml-1 inline h-3 w-3" />העתק</>}</button>}
+                  </div>
+                )}
+              </div>
+            ))}
+          </div>
+
+          <label className="block text-xs font-semibold text-slate-600">
+            נהלים והוראות עמדה
+            {editing ? (
+              <textarea value={draft.procedures ?? ''} onChange={(event) => setField('procedures', event.target.value)} rows={5} className="mt-1 block w-full rounded-lg border border-slate-300 px-3 py-2 font-normal" />
+            ) : (
+              <p className="mt-1 whitespace-pre-wrap rounded-lg bg-slate-50 p-3 text-sm font-normal text-slate-800">{draft.procedures || 'לא הוגדרו נהלים.'}</p>
+            )}
+          </label>
+
+          <section>
+            <h3 className="mb-2 text-sm font-semibold">אנשי קשר</h3>
+            <div className="space-y-2">
+              {draft.contacts.map((contact, index) => (
+                <div key={`${contact.name}-${index}`} className={editing ? 'grid grid-cols-1 gap-2 sm:grid-cols-[1fr_1fr_1fr_auto]' : 'flex flex-wrap items-center justify-between gap-2 rounded-lg bg-slate-50 p-3'}>
+                  {editing ? (
+                    <>
+                      <input aria-label="שם איש קשר" placeholder="שם" value={contact.name} onChange={(event) => setField('contacts', draft.contacts.map((item, i) => i === index ? { ...item, name: event.target.value } : item))} className="min-w-0 rounded border px-2 py-2" />
+                      <input aria-label="תפקיד איש קשר" placeholder="תפקיד" value={contact.role} onChange={(event) => setField('contacts', draft.contacts.map((item, i) => i === index ? { ...item, role: event.target.value } : item))} className="min-w-0 rounded border px-2 py-2" />
+                      <input aria-label="טלפון איש קשר" placeholder="טלפון" value={contact.phone} onChange={(event) => setField('contacts', draft.contacts.map((item, i) => i === index ? { ...item, phone: event.target.value } : item))} className="min-w-0 rounded border px-2 py-2" />
+                      <button type="button" onClick={() => setField('contacts', draft.contacts.filter((_, i) => i !== index))} aria-label="הסרת איש קשר" className="rounded px-2 text-red-700">×</button>
+                    </>
+                  ) : (
+                    <>
+                      <span className="min-w-0"><strong>{contact.name}</strong>{contact.role && <span className="mr-2 text-sm text-slate-500">{contact.role}</span>}</span>
+                      <a href={`tel:${contact.phone}`} dir="ltr" className="font-medium text-blue-700 underline">{contact.phone}</a>
+                    </>
+                  )}
+                </div>
+              ))}
+              {draft.contacts.length === 0 && <p className="text-sm text-slate-500">לא הוגדרו אנשי קשר.</p>}
+              {editing && <button type="button" onClick={() => setField('contacts', [...draft.contacts, { name: '', role: '', phone: '' }])} className="rounded-lg border px-3 py-2 text-sm">+ הוסף איש קשר</button>}
+            </div>
+          </section>
+
+          <section>
+            <h3 className="mb-2 text-sm font-semibold">תמונות מתקנים</h3>
+            {editing && (
+              <label className="mb-3 inline-flex cursor-pointer items-center gap-2 rounded-lg border border-slate-300 px-3 py-2 text-sm">
+                <Upload className="h-4 w-4" /> העלאת תמונות
+                <input type="file" accept="image/*" multiple onChange={(event) => void uploadAssets(event)} className="sr-only" />
+              </label>
+            )}
+            <div className="grid grid-cols-1 gap-2 md:grid-cols-3">
+              {draft.asset_paths.map((path) => (
+                <div key={path} className="relative">
+                  {assetUrls[path] ? <a href={assetUrls[path]} target="_blank" rel="noreferrer"><Image src={assetUrls[path]} alt="תמונה מתיק האתר" width={400} height={280} unoptimized className="h-28 w-full rounded-lg object-cover" /></a> : <p className="p-3 text-xs text-slate-500">טוען תמונה…</p>}
+                  {editing && <button type="button" onClick={() => setField('asset_paths', draft.asset_paths.filter((item) => item !== path))} className="absolute left-1 top-1 rounded bg-white/90 px-2 py-1 text-xs text-red-700">הסר</button>}
+                </div>
+              ))}
+              {draft.asset_paths.length === 0 && <p className="text-sm text-slate-500">לא הועלו תמונות.</p>}
+            </div>
+          </section>
+
+          <section className="rounded-lg border border-blue-100 bg-blue-50/50 p-3">
+            <h3 className="mb-2 text-sm font-semibold">מיקום ואימות GPS</h3>
+            {editing ? (
+              <div className="space-y-3">
+                <div className="grid grid-cols-1 gap-2 md:grid-cols-2">
+                  <label className="text-xs">קו רוחב<input type="number" step="any" value={draft.latitude ?? ''} onChange={(event) => setField('latitude', event.target.value ? Number(event.target.value) : null)} className="mt-1 block w-full rounded border px-2 py-2" /></label>
+                  <label className="text-xs">קו אורך<input type="number" step="any" value={draft.longitude ?? ''} onChange={(event) => setField('longitude', event.target.value ? Number(event.target.value) : null)} className="mt-1 block w-full rounded border px-2 py-2" /></label>
+                </div>
+                <label className="block text-xs">רדיוס מותר במטרים<input type="number" min="1" value={draft.geofence_radius_meters ?? 150} onChange={(event) => setField('geofence_radius_meters', Math.max(1, Number(event.target.value) || 150))} className="mt-1 block w-full rounded border px-2 py-2" /></label>
+                <button type="button" onClick={captureLocation} className="inline-flex items-center gap-2 rounded-lg border border-blue-300 bg-white px-3 py-2 text-sm text-blue-800"><MapPin className="h-4 w-4" />דקור מיקום נוכחי שלי</button>
+              </div>
+            ) : (
+              <p className="text-sm text-slate-700">
+                {draft.latitude !== null && draft.longitude !== null ? `${draft.latitude}, ${draft.longitude}` : 'לא הוגדר מיקום'}
+                {' · רדיוס מותר: '}{draft.geofence_radius_meters ?? 150} מטר
+              </p>
+            )}
+          </section>
+
+          {editing && <button type="submit" disabled={saving} className="w-full rounded-lg bg-blue-700 px-4 py-3 font-semibold text-white disabled:opacity-50">{saving ? 'שומר…' : 'שמור תיק אתר'}</button>}
+        </form>
+      </section>
+    </div>
+  );
+}
 
 const REMINDER_OFFSETS = [30, 60, 120, 180, 240] as const;
 type ReminderOffset = (typeof REMINDER_OFFSETS)[number];
@@ -164,6 +402,7 @@ function ReminderSettingsPanel({
 
 export default function SitesPage() {
   const [sites, setSites] = useState<Site[]>([]);
+  const [selectedDossier, setSelectedDossier] = useState<Site | null>(null);
   const [templates, setTemplates] = useState<ShiftTemplate[]>([]);
   const [siteName, setSiteName] = useState('');
   const [clientName, setClientName] = useState('');
@@ -186,6 +425,12 @@ export default function SitesPage() {
     ]);
     if (sRes.data) {
       setSites(sRes.data);
+      const requestedSiteId =
+        typeof window === 'undefined'
+          ? null
+          : new URLSearchParams(window.location.search).get('siteId');
+      const requestedSite = sRes.data.find((site) => site.id === requestedSiteId);
+      if (requestedSite) setSelectedDossier(requestedSite);
       if (sRes.data.length > 0 && !tplSiteId) setTplSiteId(sRes.data[0].id);
     }
     if (tRes.data) setTemplates(tRes.data);
@@ -194,6 +439,13 @@ export default function SitesPage() {
   useEffect(() => {
     load();
   }, []);
+
+  const closeDossier = () => {
+    setSelectedDossier(null);
+    const url = new URL(window.location.href);
+    url.searchParams.delete('siteId');
+    window.history.replaceState({}, '', url);
+  };
 
   const getRequiredCertifications = (site: Site) =>
     site.required_certifications ?? site.required_certs ?? [];
@@ -382,7 +634,7 @@ export default function SitesPage() {
             className="border rounded-lg px-3 py-2 text-sm w-full"
             required
           />
-          <div className="grid grid-cols-3 gap-2">
+          <div className="grid grid-cols-1 gap-2 md:grid-cols-3">
             <div>
               <label className="text-xs text-slate-500">התחלה</label>
               <input
@@ -422,22 +674,29 @@ export default function SitesPage() {
       <div className="space-y-4">
         {sites.map((site) => (
           <div key={site.id} className="bg-white p-5 rounded-xl border border-slate-200">
-            <div className="flex justify-between items-center mb-3">
+            <div className="mb-3 flex flex-wrap items-center justify-between gap-3">
               <div>
                 <h4 className="font-bold text-lg">{site.name}</h4>
                 <p className="text-xs text-slate-500">
                   לקוח: {site.client_name || '—'}
                 </p>
               </div>
-              <button
-                onClick={async () => {
-                  await supabase.from('sites').delete().eq('id', site.id);
-                  load();
-                }}
-                className="text-slate-400 hover:text-red-600"
-              >
-                <Trash2 className="w-4 h-4" />
-              </button>
+              <div className="flex flex-wrap gap-2">
+                <button type="button" onClick={() => setSelectedDossier(site)} className="rounded-lg bg-blue-700 px-3 py-2 text-sm font-semibold text-white hover:bg-blue-800">
+                  תיק אתר / מנהל
+                </button>
+                <button
+                  type="button"
+                  aria-label={`מחיקת אתר ${site.name}`}
+                  onClick={async () => {
+                    await supabase.from('sites').delete().eq('id', site.id);
+                    load();
+                  }}
+                  className="rounded-lg p-2 text-slate-400 hover:bg-red-50 hover:text-red-600"
+                >
+                  <Trash2 className="w-4 h-4" />
+                </button>
+              </div>
             </div>
             <div className="mb-4 space-y-2 rounded-lg border border-amber-100 bg-amber-50/50 p-3">
               <p className="text-xs font-semibold text-slate-700">דרישות סף והסמכות נדרשות</p>
@@ -562,6 +821,16 @@ export default function SitesPage() {
           </div>
         ))}
       </div>
+      {selectedDossier && (
+        <SiteDossier
+          site={selectedDossier}
+          onClose={closeDossier}
+          onSaved={(updatedSite) => {
+            setSites((current) => current.map((item) => item.id === updatedSite.id ? updatedSite : item));
+            setSelectedDossier(updatedSite);
+          }}
+        />
+      )}
     </div>
   );
 }

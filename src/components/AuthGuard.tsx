@@ -7,6 +7,7 @@ import { supabase } from '@/lib/supabase';
 export default function AuthGuard({ children }: { children: ReactNode }) {
   const pathname = usePathname();
   const router = useRouter();
+  const isPublicCheckin = pathname.startsWith('/checkin/');
   const [sessionChecked, setSessionChecked] = useState(false);
   const [isAuthenticated, setIsAuthenticated] = useState(false);
 
@@ -47,17 +48,18 @@ export default function AuthGuard({ children }: { children: ReactNode }) {
 
   useEffect(() => {
     if (!sessionChecked) return;
-    if (!isAuthenticated && pathname !== '/login') {
+    if (!isAuthenticated && pathname !== '/login' && !isPublicCheckin) {
       router.replace('/login');
     } else if (isAuthenticated && pathname === '/login') {
       router.replace('/');
     }
-  }, [sessionChecked, isAuthenticated, pathname, router]);
+  }, [sessionChecked, isAuthenticated, pathname, router, isPublicCheckin]);
 
   if (
-    !sessionChecked ||
-    (!isAuthenticated && pathname !== '/login') ||
-    (isAuthenticated && pathname === '/login')
+    !isPublicCheckin &&
+    (!sessionChecked ||
+      (!isAuthenticated && pathname !== '/login') ||
+      (isAuthenticated && pathname === '/login'))
   ) {
     return (
       <div

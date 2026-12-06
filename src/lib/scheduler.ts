@@ -51,6 +51,15 @@ export interface Site {
   id: string;
   name: string;
   client_name: string | null;
+  address: string | null;
+  gate_code: string | null;
+  alarm_code: string | null;
+  procedures: string | null;
+  contacts: Array<{ name: string; role: string; phone: string }>;
+  asset_paths: string[];
+  latitude: number | null;
+  longitude: number | null;
+  geofence_radius_meters: number;
   required_certifications?: string[];
   required_certs?: string[];
   is_active: boolean;
@@ -103,6 +112,7 @@ export interface Constraint {
 
 export interface Assignment {
   id: string;
+  checkin_token: string;
   site_id: string;
   template_id: string;
   employee_id: string | null;
@@ -111,6 +121,12 @@ export interface Assignment {
   planned_end: string;
   actual_start: string | null;
   actual_end: string | null;
+  checkin_latitude: number | null;
+  checkin_longitude: number | null;
+  checkin_distance_meters: number | null;
+  checkout_latitude: number | null;
+  checkout_longitude: number | null;
+  checkout_distance_meters: number | null;
   status: 'OPEN_HOLE' | 'DRAFT' | 'PUBLISHED';
 }
 

@@ -296,7 +296,8 @@ export default function EmployeesPage() {
         )}
       </form>
 
-      <div className="bg-white rounded-xl border border-slate-200 overflow-hidden">
+      <div className="w-full overflow-x-auto touch-pan-x rounded-xl border border-slate-200 bg-white">
+        <div className="w-full overflow-x-auto touch-pan-x">
         <table className="w-full text-right text-sm">
           <thead className="bg-slate-100 border-b">
             <tr>
@@ -387,6 +388,7 @@ export default function EmployeesPage() {
             ))}
           </tbody>
         </table>
+        </div>
       </div>
     </div>
   );

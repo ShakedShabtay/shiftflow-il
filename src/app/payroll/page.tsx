@@ -372,6 +372,7 @@ export default function PayrollPage() {
       'תעריף שעתי (₪)',
       'תאריך משמרת',
       'אתר',
+      'אימות נוכחות',
       'סה״כ שעות',
       'שעות 100%',
       'שעות 125%',
@@ -393,6 +394,14 @@ export default function PayrollPage() {
           employee.hourly_rate ?? 42,
           assignment.date,
           siteName,
+          assignment.actual_start &&
+          assignment.actual_end &&
+          assignment.checkin_latitude !== null &&
+          assignment.checkout_latitude !== null
+            ? 'אומת ב-GPS'
+            : assignment.actual_start && assignment.actual_end
+              ? 'שעות בפועל (ידני)'
+              : 'לפי תכנון',
           payroll.total_hours,
           payroll.regular_hours_100,
           payroll.overtime_hours_125,
@@ -440,11 +449,11 @@ export default function PayrollPage() {
           className="inline-flex items-center gap-2 rounded-lg bg-emerald-700 px-4 py-2.5 text-sm font-semibold text-white hover:bg-emerald-800 disabled:cursor-not-allowed disabled:opacity-50"
         >
           <Download className="h-4 w-4" />
-          ייצוא דוח CSV
+          ייצוא לאקסל (CSV)
         </button>
       </header>
 
-      <section className="grid gap-4 rounded-xl border border-slate-200 bg-white p-4 md:grid-cols-2 xl:grid-cols-4" aria-label="סינון דוח שכר">
+      <section className="grid grid-cols-1 gap-4 rounded-xl border border-slate-200 bg-white p-4 md:grid-cols-2 xl:grid-cols-4" aria-label="סינון דוח שכר">
         <label className="text-sm font-medium text-slate-700">
           <span className="mb-1.5 flex items-center gap-2">
             <Calendar className="h-4 w-4 text-slate-400" />
@@ -646,7 +655,7 @@ export default function PayrollPage() {
         )}
       </section>
 
-      <section className="grid gap-4 sm:grid-cols-2 xl:grid-cols-4" aria-label="מדדי שכר">
+      <section className="grid grid-cols-1 gap-4 md:grid-cols-2 xl:grid-cols-4" aria-label="מדדי שכר">
         <div className="rounded-xl border border-slate-200 bg-white p-5">
           <p className="text-sm text-slate-500">סה״כ שעות עבודה</p>
           <p className="mt-2 flex items-center gap-2 text-2xl font-bold text-slate-900">
@@ -711,7 +720,7 @@ export default function PayrollPage() {
                     type="button"
                     onClick={() => toggleEmployee(summary)}
                     aria-expanded={isExpanded}
-                    className="grid w-full grid-cols-2 items-center gap-3 px-5 py-4 text-right hover:bg-slate-50 md:grid-cols-[minmax(12rem,2fr)_1fr_1fr_1.2fr_auto]"
+                    className="grid w-full grid-cols-1 items-center gap-3 px-5 py-4 text-right hover:bg-slate-50 md:grid-cols-[minmax(12rem,2fr)_1fr_1fr_1.2fr_auto]"
                   >
                     <span className="font-semibold text-slate-900">{summary.employee.full_name}</span>
                     <span className="text-sm text-slate-600">{summary.shifts.length} משמרות</span>
@@ -729,7 +738,7 @@ export default function PayrollPage() {
                   </button>
 
                   {isExpanded && (
-                    <div className="overflow-x-auto border-t border-slate-100 bg-slate-50 px-4 py-4">
+                    <div className="w-full overflow-x-auto touch-pan-x border-t border-slate-100 bg-slate-50 px-4 py-4">
                       <table className="w-full min-w-[1050px] text-right text-sm">
                         <thead className="text-xs text-slate-500">
                           <tr>
@@ -760,6 +769,25 @@ export default function PayrollPage() {
                                     {formatDate(assignment.date)}
                                   </div>
                                   <div className="text-xs text-slate-500">{siteName}</div>
+                                  <span className={`mt-1 inline-block rounded-full px-2 py-0.5 text-[10px] font-semibold ${
+                                    assignment.actual_start &&
+                                    assignment.actual_end &&
+                                    assignment.checkin_latitude !== null &&
+                                    assignment.checkout_latitude !== null
+                                      ? 'bg-emerald-100 text-emerald-800'
+                                      : assignment.actual_start && assignment.actual_end
+                                        ? 'bg-blue-100 text-blue-800'
+                                        : 'bg-slate-100 text-slate-600'
+                                  }`}>
+                                    {assignment.actual_start &&
+                                    assignment.actual_end &&
+                                    assignment.checkin_latitude !== null &&
+                                    assignment.checkout_latitude !== null
+                                      ? 'אומת ב-GPS'
+                                      : assignment.actual_start && assignment.actual_end
+                                        ? 'שעות בפועל (ידני)'
+                                        : 'לפי תכנון'}
+                                  </span>
                                   {premiumReasons.length > 0 && (
                                     <div className="mt-1 flex flex-wrap gap-1">
                                       {premiumReasons.map((reason) => (

@@ -749,6 +749,32 @@ export default function SchedulePage() {
         </div>
       )}
 
+      {!loading && (sites.length === 0 || employees.length === 0) && (
+        <section className="space-y-4 rounded-xl border border-blue-200 bg-blue-50 p-4 sm:p-6">
+          <div>
+            <h2 className="text-lg font-bold text-blue-950">מתחילים לעבוד עם ShiftFlow</h2>
+            <p className="mt-1 text-sm text-blue-900">השלימו את שלושת השלבים כדי ליצור סידור עבודה ראשון.</p>
+          </div>
+          <ol className="grid grid-cols-1 gap-3 md:grid-cols-3">
+            <li className={`rounded-lg border bg-white p-3 ${sites.length ? 'border-emerald-200' : 'border-blue-200'}`}>
+              <span className="font-semibold">1. הקמת אתר ראשון ותיק אתר</span>
+              <p className="mt-1 text-xs text-slate-600">{sites.length ? `${sites.length} אתרים הוגדרו` : 'הגדירו כתובת, נהלים ומיקום GPS.'}</p>
+              <a href="/sites" className="mt-2 inline-block text-sm font-semibold text-blue-700 underline">ניהול אתרים</a>
+            </li>
+            <li className={`rounded-lg border bg-white p-3 ${employees.length ? 'border-emerald-200' : 'border-blue-200'}`}>
+              <span className="font-semibold">2. הוספת עובדים</span>
+              <p className="mt-1 text-xs text-slate-600">{employees.length ? `${employees.length} עובדים פעילים` : 'הוסיפו עובדים ופרטי קשר.'}</p>
+              <a href="/employees" className="mt-2 inline-block text-sm font-semibold text-blue-700 underline">ניהול עובדים</a>
+            </li>
+            <li className="rounded-lg border border-blue-200 bg-white p-3">
+              <span className="font-semibold">3. יצירת סידור שבועי</span>
+              <p className="mt-1 text-xs text-slate-600">הגדירו תבניות משמרת, ואז ייצרו ושבצו את השבוע.</p>
+              <a href="/sites" className="mt-2 inline-block text-sm font-semibold text-blue-700 underline">הגדרת תבניות משמרת</a>
+            </li>
+          </ol>
+        </section>
+      )}
+
       {/* Header & Actions */}
       <div className="flex flex-wrap items-center justify-between gap-4 bg-white p-5 rounded-xl border border-slate-200 shadow-sm">
         <div className="flex w-full items-center justify-between gap-2 md:w-auto md:justify-start md:gap-3">
@@ -908,7 +934,7 @@ export default function SchedulePage() {
       </section>
 
       {/* KPIs */}
-      <div className="grid grid-cols-2 md:grid-cols-4 gap-4">
+      <div className="grid grid-cols-1 gap-4 md:grid-cols-4">
         <div className="bg-white p-4 rounded-xl border border-slate-200">
           <p className="text-xs text-slate-500">סה״כ תקני משמרות</p>
           <p className="text-2xl font-bold mt-1">{totalSlots}</p>
@@ -1093,7 +1119,8 @@ export default function SchedulePage() {
             )}
           </div>
 
-        <div className="hidden bg-white rounded-xl border border-slate-200 shadow-sm overflow-x-auto md:block">
+        <div className="hidden bg-white rounded-xl border border-slate-200 shadow-sm md:block">
+          <div className="w-full overflow-x-auto touch-pan-x">
           <table className="w-full border-collapse min-w-[1000px]">
             <thead>
               <tr className="bg-slate-100 border-b border-slate-200 text-right">
@@ -1241,6 +1268,7 @@ export default function SchedulePage() {
               })}
             </tbody>
           </table>
+          </div>
         </div>
         </>
       )}
@@ -1309,8 +1337,8 @@ export default function SchedulePage() {
           });
 
         return (
-          <div className="fixed inset-0 bg-black/50 flex items-end justify-center z-50 p-4 sm:items-center">
-            <div className="bg-white rounded-t-2xl sm:rounded-2xl max-w-lg w-full p-6 shadow-xl space-y-4 max-h-[85dvh] sm:max-h-[85vh] flex flex-col">
+          <div className="fixed inset-0 flex items-end justify-center bg-black/50 p-4 z-50 sm:items-center">
+            <div className="flex w-full max-w-lg max-h-[90dvh] flex-col overflow-y-auto space-y-4 rounded-t-2xl bg-white p-4 shadow-xl sm:rounded-2xl sm:p-6">
               <div className="flex items-center justify-between border-b pb-3">
                 <div>
                   <h3 className="font-bold text-lg">שיבוץ עובד למשמרת</h3>
@@ -1324,15 +1352,36 @@ export default function SchedulePage() {
               </div>
 
               {selectedSlot.employee_id && (
-                <button
-                  onClick={() => handleAssignEmployee(selectedSlot.id, null)}
-                  className="w-full py-2 rounded-lg border border-red-200 text-red-700 hover:bg-red-50 text-xs font-semibold"
-                >
-                  פנה משמרת (החזר לסטטוס חור פתוח)
-                </button>
+                <div className="flex flex-wrap gap-2">
+                  <a href={`/sites?siteId=${encodeURIComponent(selectedSlot.site_id)}`} className="rounded-lg border border-blue-200 px-3 py-2 text-sm font-semibold text-blue-800 hover:bg-blue-50">
+                    תיק אתר
+                  </a>
+                  {selectedSlot.checkin_token && (
+                    <button
+                      type="button"
+                      onClick={async () => {
+                        try {
+                          await navigator.clipboard.writeText(`${window.location.origin}/checkin/${selectedSlot.checkin_token}`);
+                          showToast('קישור החתמת GPS הועתק.');
+                        } catch (error) {
+                          showToast(`העתקת הקישור נכשלה: ${error instanceof Error ? error.message : 'בדוק את הרשאת הלוח בדפדפן.'}`);
+                        }
+                      }}
+                      className="rounded-lg border border-emerald-200 px-3 py-2 text-sm font-semibold text-emerald-800 hover:bg-emerald-50"
+                    >
+                      העתק קישור החתמת GPS לעובד
+                    </button>
+                  )}
+                  <button
+                    onClick={() => handleAssignEmployee(selectedSlot.id, null)}
+                    className="rounded-lg border border-red-200 px-3 py-2 text-xs font-semibold text-red-700 hover:bg-red-50"
+                  >
+                    פנה משמרת (החזר לסטטוס חור פתוח)
+                  </button>
+                </div>
               )}
 
-              <div className="overflow-y-auto space-y-2 flex-1 pl-1">
+              <div className="min-w-0 space-y-2 pl-1">
                 {evaluated.map(({ emp, hours, check }) => (
                   <div
                     key={emp.id}

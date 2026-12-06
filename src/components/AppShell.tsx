@@ -3,7 +3,7 @@
 import { useState, type ReactNode } from 'react';
 import Link from 'next/link';
 import { usePathname, useRouter } from 'next/navigation';
-import { Banknote, Calendar, Clock, LogOut, MapPin, Users } from 'lucide-react';
+import { Banknote, Calendar, Clock, LogOut, MapPin, Settings, Users } from 'lucide-react';
 import { supabase } from '@/lib/supabase';
 
 export default function AppShell({ children }: { children: ReactNode }) {
@@ -12,7 +12,7 @@ export default function AppShell({ children }: { children: ReactNode }) {
   const [signingOut, setSigningOut] = useState(false);
   const [signOutError, setSignOutError] = useState<string | null>(null);
 
-  if (pathname === '/login') return children;
+  if (pathname === '/login' || pathname.startsWith('/checkin/')) return children;
 
   const handleSignOut = async () => {
     setSigningOut(true);
@@ -71,6 +71,13 @@ export default function AppShell({ children }: { children: ReactNode }) {
             <Banknote className="h-5 w-5 text-teal-400" />
             דוחות שכר ונוכחות
           </Link>
+          <Link
+            href="/settings"
+            className="flex items-center gap-3 rounded-lg px-4 py-3 text-sm font-medium transition hover:bg-slate-800"
+          >
+            <Settings className="h-5 w-5 text-slate-400" />
+            הגדרות ארגון
+          </Link>
         </nav>
         <div className="border-t border-slate-800 p-4">
           {signOutError && (
@@ -99,6 +106,7 @@ export default function AppShell({ children }: { children: ReactNode }) {
           { href: '/sites', label: 'אתרים', Icon: MapPin },
           { href: '/constraints', label: 'אילוצים', Icon: Clock },
           { href: '/payroll', label: 'שכר', Icon: Banknote },
+          { href: '/settings', label: 'הגדרות', Icon: Settings },
         ].map(({ href, label, Icon }) => {
           const isActive = href === '/'
             ? pathname === '/'
