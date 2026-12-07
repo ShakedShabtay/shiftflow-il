@@ -125,6 +125,10 @@ export default function SignupPage() {
         <p className="mt-6 text-center text-sm text-slate-600">
           כבר יש לך חשבון? <Link href="/login" className="font-semibold text-blue-700 underline">כניסה למערכת</Link>
         </p>
+        <nav aria-label="מידע משפטי" className="mt-5 flex justify-center gap-4 text-xs text-slate-500">
+          <Link href="/terms" className="underline hover:text-blue-700">תנאי שימוש</Link>
+          <Link href="/privacy" className="underline hover:text-blue-700">מדיניות פרטיות</Link>
+        </nav>
       </section>
     </main>
   );

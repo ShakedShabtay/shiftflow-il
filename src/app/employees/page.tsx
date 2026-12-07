@@ -11,6 +11,18 @@ interface CertificationFormRow {
   expires_at: string;
 }
 
+function getApiError(value: unknown): string | null {
+  if (
+    typeof value === 'object' &&
+    value !== null &&
+    'error' in value &&
+    typeof value.error === 'string'
+  ) {
+    return value.error;
+  }
+  return null;
+}
+
 function getCertificationStatus(expiresAt: string | null, today: string) {
   if (!expiresAt) return 'missing';
   if (today && expiresAt < today) return 'expired';
@@ -32,6 +44,7 @@ export default function EmployeesPage() {
   const [blockedSites, setBlockedSites] = useState<string[]>([]);
   const [isVeteran, setIsVeteran] = useState(false);
   const [editingEmployeeId, setEditingEmployeeId] = useState<string | null>(null);
+  const [deletingEmployeeId, setDeletingEmployeeId] = useState<string | null>(null);
   const [saveError, setSaveError] = useState<string | null>(null);
   const [saveMessage, setSaveMessage] = useState<string | null>(null);
   const [today, setToday] = useState('');
@@ -157,6 +170,43 @@ export default function EmployeesPage() {
     setSaveMessage(editingEmployeeId ? 'פרטי העובד עודכנו.' : 'העובד נוסף בהצלחה.');
     resetForm();
     await load();
+  };
+
+  const handleDelete = async (employee: Employee) => {
+    if (!window.confirm(`למחוק את העובד/ת ${employee.full_name}?`)) return;
+    setDeletingEmployeeId(employee.id);
+    setSaveError(null);
+    setSaveMessage(null);
+
+    try {
+      const {
+        data: { session },
+        error: sessionError,
+      } = await supabase.auth.getSession();
+      if (sessionError) throw sessionError;
+      if (!session?.access_token) {
+        setSaveError('יש להתחבר למערכת כדי למחוק עובד.');
+        return;
+      }
+
+      const response = await fetch(`/api/employees/${encodeURIComponent(employee.id)}`, {
+        method: 'DELETE',
+        headers: { Authorization: `Bearer ${session.access_token}` },
+      });
+      const responseBody: unknown = await response.json().catch(() => null);
+      if (!response.ok) {
+        setSaveError(getApiError(responseBody) ?? 'מחיקת העובד נכשלה. נסו שוב.');
+        return;
+      }
+
+      setSaveMessage('העובד נמחק בהצלחה.');
+      await load();
+    } catch (cause) {
+      console.error('Failed to delete employee from the employee screen:', cause);
+      setSaveError('מחיקת העובד נכשלה עקב שגיאת תקשורת. נסו שוב.');
+    } finally {
+      setDeletingEmployeeId(null);
+    }
   };
 
   return (
@@ -406,13 +456,17 @@ export default function EmployeesPage() {
                     <Pencil className="h-4 w-4" />
                   </button>
                   <button
-                    onClick={async () => {
-                      await supabase.from('employees').delete().eq('id', emp.id);
-                      load();
-                    }}
+                    type="button"
+                    onClick={() => void handleDelete(emp)}
+                    disabled={deletingEmployeeId === emp.id}
+                    aria-label={`מחיקת ${emp.full_name}`}
                     className="text-slate-400 hover:text-red-600"
                   >
-                    <Trash2 className="w-4 h-4" />
+                    {deletingEmployeeId === emp.id ? (
+                      <span className="text-xs">מוחק…</span>
+                    ) : (
+                      <Trash2 className="w-4 h-4" />
+                    )}
                   </button>
                 </td>
               </tr>

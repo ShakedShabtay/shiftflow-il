@@ -240,6 +240,8 @@ export default function LandingPage() {
         <div className="flex gap-4">
           <Link href="/login" className="hover:text-blue-700">כניסה למערכת</Link>
           <Link href="/signup" className="hover:text-blue-700">פתיחת חשבון</Link>
+          <Link href="/terms" className="hover:text-blue-700">תנאי שימוש</Link>
+          <Link href="/privacy" className="hover:text-blue-700">מדיניות פרטיות</Link>
         </div>
       </footer>
     </main>

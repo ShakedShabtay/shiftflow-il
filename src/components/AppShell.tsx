@@ -5,6 +5,7 @@ import Link from 'next/link';
 import { usePathname, useRouter } from 'next/navigation';
 import { Banknote, Calendar, Clock, LogOut, MapPin, Settings, Users } from 'lucide-react';
 import { supabase } from '@/lib/supabase';
+import TrialStatusBar from '@/components/TrialStatusBar';
 
 export default function AppShell({ children }: { children: ReactNode }) {
   const pathname = usePathname();
@@ -16,6 +17,8 @@ export default function AppShell({ children }: { children: ReactNode }) {
     pathname === '/' ||
     pathname === '/login' ||
     pathname === '/signup' ||
+    pathname === '/terms' ||
+    pathname === '/privacy' ||
     pathname.startsWith('/checkin/')
   ) {
     return children;
@@ -148,7 +151,10 @@ export default function AppShell({ children }: { children: ReactNode }) {
           {signOutError}
         </p>
       )}
-      <main className="flex-1 min-w-0 max-w-full overflow-x-auto p-6 pt-16 pb-24 md:p-6 md:pb-8">{children}</main>
+      <main className="flex-1 min-w-0 max-w-full overflow-x-auto p-6 pt-16 pb-24 md:p-6 md:pb-8">
+        <TrialStatusBar />
+        {children}
+      </main>
     </div>
   );
 }

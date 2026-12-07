@@ -9,7 +9,12 @@ export default function AuthGuard({ children }: { children: ReactNode }) {
   const router = useRouter();
   const isPublicCheckin = pathname.startsWith('/checkin/');
   const isPublicPage =
-    pathname === '/' || pathname === '/login' || pathname === '/signup' || isPublicCheckin;
+    pathname === '/' ||
+    pathname === '/login' ||
+    pathname === '/signup' ||
+    pathname === '/terms' ||
+    pathname === '/privacy' ||
+    isPublicCheckin;
   const [sessionChecked, setSessionChecked] = useState(false);
   const [isAuthenticated, setIsAuthenticated] = useState(false);
 

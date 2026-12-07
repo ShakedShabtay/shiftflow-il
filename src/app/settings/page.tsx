@@ -39,7 +39,7 @@ export default function SettingsPage() {
         const { data, error: profileError } = await supabase
           .from('organization_profiles')
           .select('company_name, contact_phone, max_employees')
-          .eq('user_id', user.id)
+          .eq('owner_id', user.id)
           .maybeSingle();
         if (profileError) throw profileError;
         if (!active) return;
@@ -68,7 +68,7 @@ export default function SettingsPage() {
     setMessage(null);
     setError(null);
     const { error: saveError } = await supabase.from('organization_profiles').upsert({
-      user_id: userId,
+      owner_id: userId,
       company_name: profile.company_name.trim(),
       contact_phone: profile.contact_phone.trim(),
     });

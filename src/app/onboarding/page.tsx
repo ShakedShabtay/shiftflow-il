@@ -394,6 +394,10 @@ export default function OnboardingPage() {
           </div>
         </section>
       )}
+      <nav aria-label="מידע משפטי" className="flex justify-center gap-5 py-2 text-xs text-slate-500">
+        <Link href="/terms" className="underline hover:text-blue-700">תנאי שימוש</Link>
+        <Link href="/privacy" className="underline hover:text-blue-700">מדיניות פרטיות</Link>
+      </nav>
     </section>
   );
 }
