@@ -12,7 +12,6 @@ import {
   getShiftCategory,
   checkEmployeeEligibility,
   getWeeklyHours,
-  autoScheduleWeek,
   normalizeAgendaPolicy,
 } from '@/lib/scheduler';
 import type { AgendaPolicy } from '@/lib/scheduler';
@@ -443,30 +442,33 @@ export default function SchedulePage() {
   const handleAutoSchedule = async () => {
     setAutoScheduling(true);
     try {
-      const { updates, filled, open } = autoScheduleWeek(
-        weekAssignments,
-        assignments,
-        employees,
-        sites,
-        templates,
-        constraints
-      );
-      const results = await Promise.all(
-        updates.map((update) =>
-          supabase
-            .from('assignments')
-            .update({ employee_id: update.employee_id, status: update.status })
-            .eq('id', update.id)
-            .select('id')
-            .single()
-        )
-      );
-      const failed = results.find((result) => result.error || !result.data);
-      if (failed) {
-        throw failed.error ?? new Error('חלק מהמשמרות לא עודכנו במסד הנתונים.');
+      const accessToken = await getAccessToken();
+      const response = await fetch('/api/schedule/auto-generate', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${accessToken}`,
+        },
+        body: JSON.stringify({ weekStart: weekDates[0], weekEnd: weekDates[6] }),
+      });
+      const result: unknown = await response.json();
+      if (
+        !isRecord(result) ||
+        !response.ok ||
+        result.success !== true ||
+        typeof result.filled !== 'number' ||
+        typeof result.open !== 'number'
+      ) {
+        throw new Error(
+          isRecord(result) && typeof result.error === 'string'
+            ? result.error
+            : 'השיבוץ האוטומטי נכשל.'
+        );
       }
 
-      showToast(`שיבוץ אוטומטי הושלם: ${filled} משמרות שובצו, ${open} נותרו פתוחות.`);
+      showToast(
+        `שובצו ${result.filled} משמרות אוטומטית, נותרו ${result.open} משמרות ללא מועמד פנוי.`
+      );
       await fetchAll();
     } catch (error) {
       showToast(
@@ -1004,7 +1006,7 @@ export default function SchedulePage() {
             className="flex items-center gap-2 px-4 py-2 rounded-lg bg-blue-600 text-white hover:bg-blue-700 text-sm font-semibold shadow-sm disabled:cursor-wait disabled:opacity-50"
           >
             <Wand2 className="w-4 h-4" />
-            {autoScheduling ? 'משבץ…' : 'שבץ אוטומטית'}
+            {autoScheduling ? 'משבץ…' : 'שבץ אוטומטית (AI)'}
           </button>
           <button
             onClick={handlePublishWeek}

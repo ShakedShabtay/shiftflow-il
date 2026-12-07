@@ -93,6 +93,7 @@ export interface Employee {
   phone: string;
   hourly_rate: number;
   max_weekly_hours: number;
+  certified_site_ids?: string[] | null;
   certifications: EmployeeCertification[];
   cert_expiry_date: string | null;
   blocked_site_ids: string[];
@@ -221,6 +222,13 @@ export function checkEmployeeEligibility(
     reasons.push('פסול מלעבוד באתר זה');
   }
 
+  if (
+    emp.certified_site_ids?.length &&
+    (!site || !emp.certified_site_ids.includes(site.id))
+  ) {
+    reasons.push('העובד אינו מוסמך לעבוד באתר זה');
+  }
+
   reasons.push(...getCertificationIssues(emp, site, targetDate));
 
   const blockingConstraint = allConstraints.find(
@@ -294,7 +302,7 @@ export function autoScheduleWeek(
 ): { updates: { id: string; employee_id: string; status: 'DRAFT' }[]; filled: number; open: number } {
   const workingAll = allAssignments.map((a) => ({ ...a }));
   const openSlots = workingAll
-    .filter((a) => weekAssignments.some((w) => w.id === a.id) && (!a.employee_id || a.status === 'OPEN_HOLE'))
+    .filter((a) => weekAssignments.some((w) => w.id === a.id) && !a.employee_id)
     .sort((a, b) => new Date(a.planned_start).getTime() - new Date(b.planned_start).getTime());
 
   const updates: { id: string; employee_id: string; status: 'DRAFT' }[] = [];
@@ -335,13 +343,6 @@ export function autoScheduleWeek(
           slot.id
         );
         const currentHours = getWeeklyHours(emp.id, currentWeekState);
-        const isPreferred = constraints.some(
-          (c) =>
-            c.employee_id === emp.id &&
-            c.date === slot.date &&
-            c.status === 'PREFERRED' &&
-            (c.shift_type === 'ALL_DAY' || c.shift_type === category)
-        );
         const alreadyAssignedToTemplate = currentWeekState.some(
           (assignment) =>
             assignment.id !== slot.id &&
@@ -349,25 +350,18 @@ export function autoScheduleWeek(
             assignment.date === slot.date &&
             assignment.template_id === slot.template_id
         );
-        const preferredByPolicy = policy.preferredEmployeeIds.includes(emp.id);
         const weeklyLimit = Math.min(
           policy.maxWeeklyHours || 42,
           emp.max_weekly_hours || 42
         );
         const projectedHours = currentHours + shiftDuration;
-        const overtimeHours = Math.max(0, projectedHours - weeklyLimit);
-        const balanceScore =
-          policy.balanceHoursWeight *
-          (1 - Math.min(currentHours, weeklyLimit) / Math.max(weeklyLimit, 1));
-        const overtimePenalty =
-          (policy.avoidOvertimeWeight * overtimeHours) / Math.max(shiftDuration, 1);
-        const preferenceBonus = isPreferred || preferredByPolicy ? 25 : 0;
-        const veteranBonus = requiresVeteran && emp.is_veteran === true ? 1000 : 0;
         return {
           emp,
           check,
           alreadyAssignedToTemplate,
-          score: balanceScore - overtimePenalty + preferenceBonus + veteranBonus,
+          currentHours,
+          weeklyLimit,
+          projectedHours,
         };
       })
       .filter(
@@ -375,6 +369,7 @@ export function autoScheduleWeek(
           candidate.check.eligible &&
           !candidate.alreadyAssignedToTemplate &&
           !policy.excludedEmployeeIds.includes(candidate.emp.id) &&
+          candidate.projectedHours <= candidate.weeklyLimit &&
           (!requiresVeteran || candidate.emp.is_veteran === true)
       );
 
@@ -383,7 +378,12 @@ export function autoScheduleWeek(
       continue;
     }
 
-    candidates.sort((a, b) => b.score - a.score || a.emp.id.localeCompare(b.emp.id));
+    candidates.sort(
+      (a, b) =>
+        a.currentHours - b.currentHours ||
+        a.emp.full_name.localeCompare(b.emp.full_name, 'he') ||
+        a.emp.id.localeCompare(b.emp.id)
+    );
 
     const chosen = candidates[0].emp;
     slot.employee_id = chosen.id;
