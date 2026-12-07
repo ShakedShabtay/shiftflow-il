@@ -1,6 +1,6 @@
 'use client';
 
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import Link from 'next/link';
 import { useRouter } from 'next/navigation';
 import { ArrowLeft, ArrowRight, Building2, CheckCircle2, MapPin, Send, Users } from 'lucide-react';
@@ -95,6 +95,12 @@ export default function OnboardingPage() {
   const employees = useMemo(() => parseEmployees(employeesText), [employeesText]);
   const validEmployees = employees.filter((employee) => employee.errors.length === 0);
 
+  useEffect(() => {
+    if (!completion) return;
+    const timer = window.setTimeout(() => router.replace('/dashboard'), 5000);
+    return () => window.clearTimeout(timer);
+  }, [completion, router]);
+
   const captureLocation = () => {
     setLocationMessage(null);
     if (!navigator.geolocation) {
@@ -183,7 +189,17 @@ export default function OnboardingPage() {
           })),
         }),
       });
-      const result: unknown = await response.json();
+      let result: unknown;
+      try {
+        result = await response.json();
+      } catch (cause) {
+        console.error('Onboarding API returned a non-JSON response:', cause);
+        throw new Error(
+          response.ok
+            ? 'תשובת שרת לא תקינה.'
+            : `השרת החזיר שגיאה ${response.status} ללא פירוט.`
+        );
+      }
       if (!isRecord(result)) throw new Error('תשובת שרת לא תקינה.');
       if (result.saved === true && result.success !== true) {
         setCompletion({
@@ -202,7 +218,7 @@ export default function OnboardingPage() {
       setCompletion({
         employeeCount: typeof result.employeeCount === 'number' ? result.employeeCount : validEmployees.length,
         invited: typeof result.invited === 'number' ? result.invited : 0,
-        warning: null,
+        warning: typeof result.warning === 'string' ? result.warning : null,
       });
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : 'אירעה שגיאה לא צפויה.');
@@ -222,7 +238,7 @@ export default function OnboardingPage() {
         </h1>
         <p className="text-slate-700">
           האתר הראשון ו-{completion.employeeCount} עובדים נשמרו במערכת.
-          {!completion.warning && ` נשלחו ${completion.invited} הודעות פתיחה בוואטסאפ.`}
+          {!completion.warning && ` הודעות פתיחה מתוזמנות לשליחה ברקע ל-${completion.invited} עובדים.`}
         </p>
         {completion.warning && (
           <p role="alert" className="rounded-lg border border-amber-200 bg-amber-50 p-3 text-sm text-amber-900">
@@ -237,6 +253,7 @@ export default function OnboardingPage() {
             ניהול העובדים
           </Link>
         </div>
+        <p className="text-sm text-slate-500">מעבירים אותך ללוח השיבוצים בעוד כמה שניות.</p>
       </section>
     );
   }

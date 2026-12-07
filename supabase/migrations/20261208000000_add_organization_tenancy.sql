@@ -474,3 +474,5 @@ create policy user_reads_own_membership
   using (user_id = auth.uid());
 
 grant select on public.organizations, public.organization_members to authenticated;
+grant select on public.organizations, public.organization_members to service_role;
+grant select, insert, update on public.organization_profiles to service_role;
