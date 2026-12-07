@@ -847,32 +847,40 @@ export default function PayrollPage() {
                                     התחלה
                                     <input
                                       type="datetime-local"
+                                      dir="ltr"
                                       value={actual.start}
                                       onChange={(event) =>
                                         updateActualInput(assignment.id, 'start', event.target.value)
                                       }
-                                      className="mt-1 block rounded border border-slate-300 bg-white px-2 py-1 text-slate-800"
+                                      className="mt-1 block rounded border border-slate-300 bg-white px-2 py-1 text-center text-slate-800 tabular-nums"
                                     />
                                   </label>
                                   <label className="block text-xs text-slate-500">
                                     סיום
                                     <input
                                       type="datetime-local"
+                                      dir="ltr"
                                       value={actual.end}
                                       onChange={(event) =>
                                         updateActualInput(assignment.id, 'end', event.target.value)
                                       }
-                                      className="mt-1 block rounded border border-slate-300 bg-white px-2 py-1 text-slate-800"
+                                      className="mt-1 block rounded border border-slate-300 bg-white px-2 py-1 text-center text-slate-800 tabular-nums"
                                     />
                                   </label>
                                   <span className="block text-xs text-slate-500">
-                                    מתוכנן: {formatTime(assignment.planned_start)}–
-                                    {formatTime(assignment.planned_end)}
+                                    מתוכנן:{' '}
+                                    <span dir="ltr" className="inline-block tabular-nums">
+                                      {formatTime(assignment.planned_start)}–
+                                      {formatTime(assignment.planned_end)}
+                                    </span>
                                   </span>
                                   {shiftActualStart && shiftActualEnd && (
                                     <span className="block text-xs text-slate-500">
-                                      בפועל: {formatTime(shiftActualStart)}–
-                                      {formatTime(shiftActualEnd)}
+                                      בפועל:{' '}
+                                      <span dir="ltr" className="inline-block tabular-nums">
+                                        {formatTime(shiftActualStart)}–
+                                        {formatTime(shiftActualEnd)}
+                                      </span>
                                     </span>
                                   )}
                                 </td>

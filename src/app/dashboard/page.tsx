@@ -300,11 +300,11 @@ export default function SchedulePage() {
     const [s1, s2, s3] = createdSites;
 
     await supabase.from('shift_templates').insert([
-      { site_id: s1.id, name: 'בוקר (07:00-15:00)', days_of_week: [0, 1, 2, 3, 4], start_time: '07:00', end_time: '15:00', duration_hours: 8, required_headcount: 1 },
-      { site_id: s1.id, name: 'ערב (15:00-23:00)', days_of_week: [0, 1, 2, 3, 4], start_time: '15:00', end_time: '23:00', duration_hours: 8, required_headcount: 1 },
-      { site_id: s2.id, name: 'לילה כפול (22:00-08:00)', days_of_week: [0, 1, 2, 3, 4, 5, 6], start_time: '22:00', end_time: '08:00', duration_hours: 10, required_headcount: 2 },
-      { site_id: s2.id, name: 'בוקר (08:00-16:00)', days_of_week: [0, 1, 2, 3, 4], start_time: '08:00', end_time: '16:00', duration_hours: 8, required_headcount: 1 },
-      { site_id: s3.id, name: 'יום 12 ש׳ (06:00-18:00)', days_of_week: [0, 1, 2, 3, 4, 5, 6], start_time: '06:00', end_time: '18:00', duration_hours: 12, required_headcount: 1 },
+      { site_id: s1.id, name: 'בוקר', days_of_week: [0, 1, 2, 3, 4], start_time: '07:00', end_time: '15:00', duration_hours: 8, required_headcount: 1 },
+      { site_id: s1.id, name: 'ערב', days_of_week: [0, 1, 2, 3, 4], start_time: '15:00', end_time: '23:00', duration_hours: 8, required_headcount: 1 },
+      { site_id: s2.id, name: 'לילה כפול', days_of_week: [0, 1, 2, 3, 4, 5, 6], start_time: '22:00', end_time: '08:00', duration_hours: 10, required_headcount: 2 },
+      { site_id: s2.id, name: 'בוקר', days_of_week: [0, 1, 2, 3, 4], start_time: '08:00', end_time: '16:00', duration_hours: 8, required_headcount: 1 },
+      { site_id: s3.id, name: 'יום 12 ש׳', days_of_week: [0, 1, 2, 3, 4, 5, 6], start_time: '06:00', end_time: '18:00', duration_hours: 12, required_headcount: 1 },
     ]);
 
     const soon = new Date();
@@ -1177,7 +1177,10 @@ export default function SchedulePage() {
                       <h3 className="font-bold text-slate-900">{site.name}</h3>
                       <p className="mt-1 text-sm font-medium text-blue-700">{template.name}</p>
                       <p className="text-xs text-slate-500">
-                        {template.start_time}–{template.end_time} · תקן: {template.required_headcount} עובדים
+                        <span dir="ltr" className="inline-block tabular-nums">
+                          {template.start_time}–{template.end_time}
+                        </span>{' '}
+                        · תקן: {template.required_headcount} עובדים
                       </p>
                     </div>
 

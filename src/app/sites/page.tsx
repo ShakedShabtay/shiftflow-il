@@ -366,7 +366,8 @@ function ReminderSettingsPanel({
                   reminder_fixed_time: event.target.value,
                 }))
               }
-              className="mt-1 block w-full rounded-md border border-slate-300 bg-white px-3 py-2 text-sm"
+              dir="ltr"
+              className="mt-1 block w-full rounded-md border border-slate-300 bg-white px-3 py-2 text-center text-sm tabular-nums"
             />
           </label>
         )}
@@ -628,7 +629,7 @@ export default function SitesPage() {
             ))}
           </select>
           <input
-            placeholder="שם המשמרת (למשל: לילה 22:00-08:00)"
+            placeholder="שם המשמרת (למשל: בוקר / לילה)"
             value={tplName}
             onChange={(e) => setTplName(e.target.value)}
             className="border rounded-lg px-3 py-2 text-sm w-full"
@@ -639,18 +640,20 @@ export default function SitesPage() {
               <label className="text-xs text-slate-500">התחלה</label>
               <input
                 type="time"
+                dir="ltr"
                 value={startTime}
                 onChange={(e) => setStartTime(e.target.value)}
-                className="border rounded-lg px-2 py-1.5 text-sm w-full"
+                className="border rounded-lg px-2 py-1.5 text-sm text-center tabular-nums w-full"
               />
             </div>
             <div>
               <label className="text-xs text-slate-500">סיום</label>
               <input
                 type="time"
+                dir="ltr"
                 value={endTime}
                 onChange={(e) => setEndTime(e.target.value)}
-                className="border rounded-lg px-2 py-1.5 text-sm w-full"
+                className="border rounded-lg px-2 py-1.5 text-sm text-center tabular-nums w-full"
               />
             </div>
             <div>
@@ -777,7 +780,10 @@ export default function SitesPage() {
                     <div className="min-w-0">
                       <div className="font-semibold">{t.name}</div>
                       <div className="text-slate-500 mt-1">
-                        {t.start_time.slice(0, 5)}–{t.end_time.slice(0, 5)} ({t.duration_hours} ש׳)
+                        <span dir="ltr" className="inline-block tabular-nums">
+                          {t.start_time.slice(0, 5)}–{t.end_time.slice(0, 5)}
+                        </span>{' '}
+                        ({t.duration_hours} ש׳)
                       </div>
                       <div className="mt-2 flex items-center gap-2">
                         <span className="text-slate-600">תקן עובדים</span>

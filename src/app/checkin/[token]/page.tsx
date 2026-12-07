@@ -190,7 +190,12 @@ export default function CheckinPage({ params }: { params: Promise<{ token: strin
               <p><span className="text-slate-500">אתר:</span> {details.site.name}</p>
               <p><span className="text-slate-500">משמרת:</span> {details.shift_name}</p>
               <p><span className="text-slate-500">תאריך:</span> {details.assignment.date}</p>
-              <p><span className="text-slate-500">שעות:</span> {dateTime(details.assignment.planned_start)}–{dateTime(details.assignment.planned_end)}</p>
+              <p>
+                <span className="text-slate-500">שעות:</span>{' '}
+                <span dir="ltr" className="inline-block tabular-nums">
+                  {dateTime(details.assignment.planned_start)}–{dateTime(details.assignment.planned_end)}
+                </span>
+              </p>
             </div>
             {checkedIn ? (
               <div className="space-y-3 border-t border-slate-100 pt-3">

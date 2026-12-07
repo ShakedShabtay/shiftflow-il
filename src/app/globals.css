@@ -18,6 +18,10 @@ textarea {
   font: inherit;
 }
 
+input[type="time"] {
+  direction: ltr;
+}
+
 @media (max-width: 767px) {
   input,
   select,
