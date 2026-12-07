@@ -8,8 +8,9 @@ interface CheckinDetails {
     date: string;
     planned_start: string;
     planned_end: string;
-    actual_start: string | null;
-    actual_end: string | null;
+    actual_start_at: string | null;
+    actual_end_at: string | null;
+    handover_note: string | null;
     checkin_distance_meters: number | null;
     checkout_distance_meters: number | null;
   };
@@ -35,6 +36,14 @@ function dateTime(value: string) {
   }).format(new Date(value));
 }
 
+function formatDuration(milliseconds: number): string {
+  const totalSeconds = Math.max(0, Math.floor(milliseconds / 1000));
+  const hours = Math.floor(totalSeconds / 3600);
+  const minutes = Math.floor((totalSeconds % 3600) / 60);
+  const seconds = totalSeconds % 60;
+  return [hours, minutes, seconds].map((value) => String(value).padStart(2, '0')).join(':');
+}
+
 function distanceBetween(lat1: number, lng1: number, lat2: number, lng2: number) {
   const radians = (degrees: number) => (degrees * Math.PI) / 180;
   const dLat = radians(lat2 - lat1);
@@ -52,6 +61,8 @@ export default function CheckinPage({ params }: { params: Promise<{ token: strin
   const [busy, setBusy] = useState(false);
   const [distance, setDistance] = useState<number | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
+  const [handoverNote, setHandoverNote] = useState('');
+  const [now, setNow] = useState(0);
 
   useEffect(() => {
     let active = true;
@@ -62,7 +73,11 @@ export default function CheckinPage({ params }: { params: Promise<{ token: strin
         .then(async (response) => {
           const result = await response.json();
           if (!response.ok) throw new Error(result.error || 'טעינת פרטי המשמרת נכשלה.');
-          if (active) setDetails(result as CheckinDetails);
+          if (active) {
+            const checkinDetails = result as CheckinDetails;
+            setDetails(checkinDetails);
+            setHandoverNote(checkinDetails.assignment.handover_note ?? '');
+          }
         })
         .catch((cause: unknown) => {
           if (active) setError(cause instanceof Error ? cause.message : 'טעינת פרטי המשמרת נכשלה.');
@@ -72,6 +87,12 @@ export default function CheckinPage({ params }: { params: Promise<{ token: strin
       active = false;
     };
   }, [params]);
+
+  useEffect(() => {
+    if (!details?.assignment.actual_start_at || details.assignment.actual_end_at) return;
+    const timer = window.setInterval(() => setNow(Date.now()), 1000);
+    return () => window.clearInterval(timer);
+  }, [details]);
 
   const handleStamp = async (action: 'checkin' | 'checkout') => {
     if (!navigator.geolocation) {
@@ -99,6 +120,7 @@ export default function CheckinPage({ params }: { params: Promise<{ token: strin
               action,
               lat: coords.latitude,
               lng: coords.longitude,
+              ...(action === 'checkout' ? { handover_note: handoverNote } : {}),
             }),
           });
           const result = await response.json();
@@ -111,7 +133,9 @@ export default function CheckinPage({ params }: { params: Promise<{ token: strin
           const refreshed = await fetch(`/api/checkin?token=${encodeURIComponent(token)}`);
           const refreshedData = await refreshed.json();
           if (!refreshed.ok) throw new Error(refreshedData.error || 'רענון פרטי המשמרת נכשל.');
-          setDetails(refreshedData as CheckinDetails);
+          const refreshedDetails = refreshedData as CheckinDetails;
+          setDetails(refreshedDetails);
+          setHandoverNote(refreshedDetails.assignment.handover_note ?? '');
         } catch (cause) {
           setError(cause instanceof Error ? cause.message : 'החתמת המיקום נכשלה.');
         } finally {
@@ -130,11 +154,18 @@ export default function CheckinPage({ params }: { params: Promise<{ token: strin
     );
   };
 
-  const pendingAction = details?.assignment.actual_start
-    ? details.assignment.actual_end
-      ? null
-      : 'checkout'
-    : 'checkin';
+  const checkedIn = Boolean(details?.assignment.actual_start_at);
+  const completed = Boolean(details?.assignment.actual_end_at);
+  const pendingAction = completed ? null : checkedIn ? 'checkout' : 'checkin';
+  const shiftDuration =
+    details?.assignment.actual_start_at && !completed && now
+      ? formatDuration(now - Date.parse(details.assignment.actual_start_at))
+      : details?.assignment.actual_start_at && details.assignment.actual_end_at
+        ? formatDuration(
+            Date.parse(details.assignment.actual_end_at) -
+              Date.parse(details.assignment.actual_start_at)
+          )
+        : '00:00:00';
 
   return (
     <main className="mx-auto min-h-screen w-full max-w-lg px-4 py-6 sm:py-10" dir="rtl">
@@ -161,34 +192,68 @@ export default function CheckinPage({ params }: { params: Promise<{ token: strin
               <p><span className="text-slate-500">תאריך:</span> {details.assignment.date}</p>
               <p><span className="text-slate-500">שעות:</span> {dateTime(details.assignment.planned_start)}–{dateTime(details.assignment.planned_end)}</p>
             </div>
-            {details.site.address && <p className="text-sm"><span className="text-slate-500">כתובת:</span> {details.site.address}</p>}
-            <div className="flex flex-wrap gap-3 text-sm">
-              {details.site.gate_code && <span>קוד שער: <strong dir="ltr">{details.site.gate_code}</strong></span>}
-              {details.site.alarm_code && <span>קוד אזעקה: <strong dir="ltr">{details.site.alarm_code}</strong></span>}
-            </div>
-            {details.site.procedures && (
-              <div className="rounded-lg bg-amber-50 p-3 text-sm">
-                <h2 className="mb-1 font-semibold">נהלי אתר</h2>
-                <p className="whitespace-pre-wrap">{details.site.procedures}</p>
+            {checkedIn ? (
+              <div className="space-y-3 border-t border-slate-100 pt-3">
+                <h2 className="font-semibold text-slate-900">תדריך אתר ופרטי גישה</h2>
+                {details.site.address && (
+                  <p className="text-sm"><span className="text-slate-500">כתובת:</span> {details.site.address}</p>
+                )}
+                <div className="flex flex-wrap gap-3 text-sm">
+                  <span>קוד שער: <strong dir="ltr">{details.site.gate_code || 'לא הוגדר'}</strong></span>
+                  {details.site.alarm_code && (
+                    <span>קוד אזעקה: <strong dir="ltr">{details.site.alarm_code}</strong></span>
+                  )}
+                </div>
+                {details.site.procedures && (
+                  <div className="rounded-lg bg-amber-50 p-3 text-sm">
+                    <h3 className="mb-1 font-semibold">נהלי אתר</h3>
+                    <p className="whitespace-pre-wrap">{details.site.procedures}</p>
+                  </div>
+                )}
               </div>
+            ) : (
+              <p className="rounded-lg bg-blue-50 p-3 text-sm text-blue-900">
+                קוד השער ותדריך האתר יוצגו לאחר החתמת הכניסה.
+              </p>
             )}
           </section>
 
           <section className="rounded-2xl border border-slate-200 bg-white p-5 shadow-sm">
-            <h2 className="mb-3 font-semibold">סטטוס נוכחות</h2>
+            <h2 className="mb-3 font-semibold">
+              {completed ? 'סיכום המשמרת' : checkedIn ? 'משמרת פעילה' : 'החתמת נוכחות'}
+            </h2>
             <p className="mb-2 text-sm">
-              כניסה: {details.assignment.actual_start ? dateTime(details.assignment.actual_start) : 'טרם הוחתמה'}
+              כניסה: {details.assignment.actual_start_at ? dateTime(details.assignment.actual_start_at) : 'טרם הוחתמה'}
               {details.assignment.checkin_distance_meters !== null && ` · ${details.assignment.checkin_distance_meters} מ׳`}
             </p>
-            <p className="mb-4 text-sm">
-              יציאה: {details.assignment.actual_end ? dateTime(details.assignment.actual_end) : 'טרם הוחתמה'}
+            <p className={`${checkedIn ? 'mb-4' : 'mb-2'} text-sm`}>
+              יציאה: {details.assignment.actual_end_at ? dateTime(details.assignment.actual_end_at) : 'טרם הוחתמה'}
               {details.assignment.checkout_distance_meters !== null && ` · ${details.assignment.checkout_distance_meters} מ׳`}
             </p>
+            {checkedIn && (
+              <div className="mb-4 rounded-xl bg-slate-900 px-4 py-4 text-center text-white">
+                <p className="text-xs text-slate-300">{completed ? 'משך המשמרת' : 'משך המשמרת עד עכשיו'}</p>
+                <p className="mt-1 font-mono text-3xl font-bold tabular-nums" dir="ltr">{shiftDuration}</p>
+              </div>
+            )}
             {distance !== null && (
               <p className={`mb-3 flex items-center gap-2 text-sm ${distance <= details.site.geofence_radius_meters ? 'text-emerald-700' : 'text-red-700'}`}>
                 <MapPin className="h-4 w-4" />
                 מרחק נוכחי מהאתר: {distance} מ׳ (טווח מותר: {details.site.geofence_radius_meters} מ׳)
               </p>
+            )}
+            {pendingAction === 'checkout' && (
+              <label className="mb-4 block text-sm font-medium text-slate-700">
+                הערות חפיפה / דיווח אירועים למשמרת הבאה
+                <textarea
+                  value={handoverNote}
+                  onChange={(event) => setHandoverNote(event.target.value)}
+                  maxLength={5000}
+                  rows={4}
+                  placeholder="הערות למשמרת הבאה (לא חובה)"
+                  className="mt-1 block w-full rounded-lg border border-slate-300 px-3 py-2 font-normal"
+                />
+              </label>
             )}
             {pendingAction ? (
               <button
@@ -197,10 +262,21 @@ export default function CheckinPage({ params }: { params: Promise<{ token: strin
                 disabled={busy}
                 className="min-h-14 w-full rounded-xl bg-blue-700 px-5 py-4 text-lg font-bold text-white shadow-sm hover:bg-blue-800 disabled:cursor-wait disabled:opacity-60"
               >
-                {busy ? 'מאמת GPS ושומר…' : pendingAction === 'checkin' ? 'החתמת כניסה למשמרת (GPS)' : 'החתמת יציאה ממשמרת (GPS)'}
+                {busy
+                  ? 'מאמת GPS ושומר…'
+                  : pendingAction === 'checkin'
+                    ? 'החתם כניסה למשמרת (GPS)'
+                    : 'סיום משמרת והחתמת יציאה (GPS)'}
               </button>
             ) : (
-              <p className="rounded-lg bg-emerald-50 p-3 text-center font-semibold text-emerald-800">המשמרת הושלמה והיציאה הוחתמה.</p>
+              <div className="space-y-2 rounded-lg bg-emerald-50 p-3 text-center text-emerald-800">
+                <p className="font-semibold">המשמרת הושלמה והיציאה הוחתמה.</p>
+                {details.assignment.handover_note && (
+                  <p className="whitespace-pre-wrap text-sm">
+                    <span className="font-semibold">הערות חפיפה:</span> {details.assignment.handover_note}
+                  </p>
+                )}
+              </div>
             )}
           </section>
         </div>

@@ -27,6 +27,7 @@ export default function EmployeesPage() {
   const [fullName, setFullName] = useState('');
   const [phone, setPhone] = useState('');
   const [hourlyRate, setHourlyRate] = useState('42');
+  const [maxWeeklyHours, setMaxWeeklyHours] = useState('45');
   const [certifications, setCertifications] = useState<CertificationFormRow[]>([]);
   const [blockedSites, setBlockedSites] = useState<string[]>([]);
   const [isVeteran, setIsVeteran] = useState(false);
@@ -58,6 +59,7 @@ export default function EmployeesPage() {
     setFullName('');
     setPhone('');
     setHourlyRate('42');
+    setMaxWeeklyHours('45');
     setCertifications([]);
     setBlockedSites([]);
     setIsVeteran(false);
@@ -69,6 +71,7 @@ export default function EmployeesPage() {
     setFullName(employee.full_name);
     setPhone(employee.phone);
     setHourlyRate(String(employee.hourly_rate ?? 42));
+    setMaxWeeklyHours(String(employee.max_weekly_hours ?? 45));
     setCertifications(
       (employee.certifications ?? []).map((certification, index) => ({
         key: `${employee.id}:${index}`,
@@ -89,6 +92,18 @@ export default function EmployeesPage() {
       setSaveError('יש להזין שם מלא ומספר טלפון.');
       return;
     }
+    const hourlyRateValue = Number(hourlyRate);
+    const maxWeeklyHoursValue = Number(maxWeeklyHours);
+    if (
+      !Number.isFinite(hourlyRateValue) ||
+      hourlyRateValue < 0 ||
+      !Number.isInteger(maxWeeklyHoursValue) ||
+      maxWeeklyHoursValue < 1 ||
+      maxWeeklyHoursValue > 168
+    ) {
+      setSaveError('יש להזין שכר שעתי תקין ומקסימום שעות שבועיות בין 1 ל-168.');
+      return;
+    }
 
     setSaveError(null);
     setSaveMessage(null);
@@ -106,8 +121,8 @@ export default function EmployeesPage() {
     const employeeData = {
       full_name: fullName,
       phone,
-      hourly_rate: Number(hourlyRate) || 40,
-      max_weekly_hours: 42,
+      hourly_rate: hourlyRateValue,
+      max_weekly_hours: maxWeeklyHoursValue,
       certifications: employeeCertifications,
       cert_expiry_date:
         employeeCertifications
@@ -170,8 +185,22 @@ export default function EmployeesPage() {
           <input
             type="number"
             placeholder="שכר שעתי (₪)"
+            aria-label="שכר שעתי בסיסי בשקלים"
             value={hourlyRate}
             onChange={(e) => setHourlyRate(e.target.value)}
+            min="0"
+            step="0.01"
+            className="border rounded-lg px-3 py-2 text-sm"
+          />
+          <input
+            type="number"
+            placeholder="מקסימום שעות שבועיות"
+            aria-label="מקסימום שעות שבועיות"
+            value={maxWeeklyHours}
+            onChange={(e) => setMaxWeeklyHours(e.target.value)}
+            min="1"
+            max="168"
+            step="1"
             className="border rounded-lg px-3 py-2 text-sm"
           />
           <div>
@@ -304,6 +333,7 @@ export default function EmployeesPage() {
               <th className="p-3">שם</th>
               <th className="p-3">טלפון</th>
               <th className="p-3">שכר שעתי</th>
+              <th className="p-3">מקסימום שעות שבועיות</th>
               <th className="p-3">הסמכות ותוקף</th>
               <th className="p-3">אתרים חסומים</th>
               <th className="p-3"></th>
@@ -326,6 +356,7 @@ export default function EmployeesPage() {
                   {emp.phone}
                 </td>
                 <td className="p-3">{emp.hourly_rate} ₪</td>
+                <td className="p-3">{emp.max_weekly_hours}</td>
                 <td className="p-3">
                   <div className="flex flex-wrap gap-1">
                     {(emp.certifications || []).map((certification, index) => {

@@ -89,6 +89,8 @@ export default function SchedulePage() {
   const [assignments, setAssignments] = useState<Assignment[]>([]);
   const [loading, setLoading] = useState(true);
   const [toast, setToast] = useState<string | null>(null);
+  const [pulseNow, setPulseNow] = useState(0);
+  const [reminderBusyIds, setReminderBusyIds] = useState<string[]>([]);
   const [selectedSlot, setSelectedSlot] = useState<Assignment | null>(null);
   const [publishingWhatsApp, setPublishingWhatsApp] = useState(false);
   const [busySlotIds, setBusySlotIds] = useState<string[]>([]);
@@ -108,17 +110,29 @@ export default function SchedulePage() {
     setTimeout(() => setToast(null), 5000);
   };
 
-  const fetchAll = useCallback(async () => {
+  const fetchAll = useCallback(async (background = false) => {
     const currentWeek = getWeekDates(weekOffset);
     const startStr = addDaysToDateStr(currentWeek[0], -14);
     const endStr = addDaysToDateStr(currentWeek[6], 14);
-    setLoading(true);
+    const now = new Date();
+    const todayStr = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(
+      now.getDate()
+    ).padStart(2, '0')}`;
+    const operationalStart = addDaysToDateStr(todayStr, -7);
+    const operationalEnd = addDaysToDateStr(todayStr, 2);
+    const assignmentStart = startStr < operationalStart ? startStr : operationalStart;
+    const assignmentEnd = endStr > operationalEnd ? endStr : operationalEnd;
+    if (!background) setLoading(true);
     const [sRes, tRes, eRes, cRes, aRes] = await Promise.all([
       supabase.from('sites').select('*').eq('is_active', true),
       supabase.from('shift_templates').select('*'),
       supabase.from('employees').select('*').eq('is_active', true),
       supabase.from('constraints').select('*').gte('date', startStr).lte('date', endStr),
-      supabase.from('assignments').select('*').gte('date', startStr).lte('date', endStr),
+      supabase
+        .from('assignments')
+        .select('*')
+        .gte('date', assignmentStart)
+        .lte('date', assignmentEnd),
     ]);
     if (sRes.data) {
       setSites(sRes.data);
@@ -132,14 +146,59 @@ export default function SchedulePage() {
     if (eRes.data) setEmployees(eRes.data);
     if (cRes.data) setConstraints(cRes.data);
     if (aRes.data) setAssignments(aRes.data);
-    setLoading(false);
+    if (!background) setLoading(false);
   }, [weekOffset]);
 
   useEffect(() => {
     fetchAll();
   }, [fetchAll]);
 
+  useEffect(() => {
+    const timer = window.setInterval(() => setPulseNow(Date.now()), 15_000);
+    const channel = supabase
+      .channel('operations-pulse-assignments')
+      .on(
+        'postgres_changes',
+        { event: '*', schema: 'public', table: 'assignments' },
+        () => void fetchAll(true)
+      )
+      .subscribe();
+    const refresh = window.setInterval(() => void fetchAll(true), 60_000);
+    return () => {
+      window.clearInterval(timer);
+      window.clearInterval(refresh);
+      void supabase.removeChannel(channel);
+    };
+  }, [fetchAll]);
+
   const weekAssignments = assignments.filter((a) => weekDates.includes(a.date));
+  const activeEmployeeIds = new Set(
+    assignments
+      .filter(
+        (assignment) =>
+          (assignment.actual_start_at || assignment.actual_start) &&
+          !(assignment.actual_end_at || assignment.actual_end) &&
+          assignment.employee_id
+      )
+      .map((assignment) => assignment.employee_id as string)
+  );
+  const lateAssignments = assignments.filter(
+    (assignment) =>
+      pulseNow > 0 &&
+      assignment.status === 'PUBLISHED' &&
+      Boolean(assignment.employee_id) &&
+      !(assignment.actual_start_at || assignment.actual_start) &&
+      Date.parse(assignment.planned_start) < pulseNow - 10 * 60_000
+  );
+  const unstaffedUpcoming = assignments.filter((assignment) => {
+    const plannedStart = Date.parse(assignment.planned_start);
+    return (
+      pulseNow > 0 &&
+      plannedStart >= pulseNow &&
+      plannedStart <= pulseNow + 24 * 60 * 60_000 &&
+      (!assignment.employee_id || assignment.status === 'OPEN_HOLE')
+    );
+  });
   const agendaSite = sites.find((site) => site.id === agendaSiteId);
   const activeAgendaPolicy = normalizeAgendaPolicy(agendaSite?.agenda_policy);
 
@@ -709,6 +768,43 @@ export default function SchedulePage() {
     }
   };
 
+  const handleSendLateReminder = async (assignmentId: string) => {
+    if (reminderBusyIds.includes(assignmentId)) return;
+    setReminderBusyIds((current) => [...current, assignmentId]);
+    try {
+      const {
+        data: { session },
+      } = await supabase.auth.getSession();
+      if (!session?.access_token) throw new Error('יש להתחבר מחדש למערכת.');
+
+      const response = await fetch('/api/operations/reminders', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${session.access_token}`,
+        },
+        body: JSON.stringify({ assignment_id: assignmentId }),
+      });
+      const result: unknown = await response.json();
+      if (!isRecord(result) || !response.ok || result.success !== true) {
+        throw new Error(
+          isRecord(result) && typeof result.error === 'string'
+            ? result.error
+            : 'שליחת תזכורת WhatsApp נכשלה.'
+        );
+      }
+      showToast('תזכורת WhatsApp נשלחה לעובד.');
+    } catch (error) {
+      showToast(
+        `שליחת התזכורת נכשלה: ${
+          error instanceof Error ? error.message : 'אירעה שגיאה לא צפויה.'
+        }`
+      );
+    } finally {
+      setReminderBusyIds((current) => current.filter((id) => id !== assignmentId));
+    }
+  };
+
   // KPIs
   const totalSlots = weekAssignments.length;
   const filledSlots = weekAssignments.filter((a) => a.employee_id).length;
@@ -774,6 +870,84 @@ export default function SchedulePage() {
           </ol>
         </section>
       )}
+
+      <section
+        aria-label="דופק תפעולי חי"
+        className="space-y-4 rounded-xl border border-slate-200 bg-white p-5 shadow-sm"
+        dir="rtl"
+      >
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div>
+            <h2 className="text-lg font-bold text-slate-900">דופק תפעולי חי</h2>
+            <p className="text-xs text-slate-500">מתעדכן בזמן אמת ובמרווחי רענון קצרים</p>
+          </div>
+          <span className="rounded-full bg-emerald-50 px-3 py-1 text-xs font-semibold text-emerald-800">
+            {activeEmployeeIds.size} עובדים במשמרת
+          </span>
+        </div>
+        <div className="grid gap-4 lg:grid-cols-2">
+          <div className={`rounded-lg border p-4 ${lateAssignments.length ? 'border-red-200 bg-red-50' : 'border-slate-200 bg-slate-50'}`}>
+            <h3 className={`font-semibold ${lateAssignments.length ? 'text-red-900' : 'text-slate-800'}`}>
+              איחורים ללא החתמת כניסה: {lateAssignments.length}
+            </h3>
+            {lateAssignments.length === 0 ? (
+              <p className="mt-2 text-sm text-slate-500">אין כרגע התראות איחור.</p>
+            ) : (
+              <ul className="mt-2 space-y-2">
+                {lateAssignments.map((assignment) => {
+                  const employee = employees.find((item) => item.id === assignment.employee_id);
+                  const site = sites.find((item) => item.id === assignment.site_id);
+                  const template = templates.find((item) => item.id === assignment.template_id);
+                  return (
+                    <li
+                      key={assignment.id}
+                      className="flex flex-wrap items-center justify-between gap-2 border-t border-red-200 pt-2"
+                    >
+                      <span className="text-sm text-red-900">
+                        {employee?.full_name ?? 'עובד לא ידוע'} · {site?.name ?? 'אתר'} · {template?.name ?? 'משמרת'}
+                        <span className="block text-xs text-red-700">
+                          התחילה {new Intl.DateTimeFormat('he-IL', { dateStyle: 'short', timeStyle: 'short' }).format(new Date(assignment.planned_start))}
+                        </span>
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => void handleSendLateReminder(assignment.id)}
+                        disabled={reminderBusyIds.includes(assignment.id)}
+                        className="inline-flex min-h-10 items-center gap-2 rounded-lg bg-emerald-700 px-3 py-2 text-xs font-semibold text-white hover:bg-emerald-800 disabled:cursor-wait disabled:opacity-50"
+                      >
+                        <MessageCircle className="h-4 w-4" />
+                        {reminderBusyIds.includes(assignment.id) ? 'שולח…' : 'שלח תזכורת וואטסאפ'}
+                      </button>
+                    </li>
+                  );
+                })}
+              </ul>
+            )}
+          </div>
+          <div className="rounded-lg border border-amber-200 bg-amber-50 p-4">
+            <h3 className="font-semibold text-amber-950">
+              משמרות לא מאוישות ב-24 השעות הקרובות: {unstaffedUpcoming.length}
+            </h3>
+            {unstaffedUpcoming.length > 0 && (
+              <ul className="mt-2 space-y-1 text-sm text-amber-900">
+                {unstaffedUpcoming.slice(0, 5).map((assignment) => {
+                  const site = sites.find((item) => item.id === assignment.site_id);
+                  const template = templates.find((item) => item.id === assignment.template_id);
+                  return (
+                    <li key={assignment.id}>
+                      {site?.name ?? 'אתר'} · {template?.name ?? 'משמרת'} ·{' '}
+                      {new Intl.DateTimeFormat('he-IL', { dateStyle: 'short', timeStyle: 'short' }).format(new Date(assignment.planned_start))}
+                    </li>
+                  );
+                })}
+                {unstaffedUpcoming.length > 5 && (
+                  <li className="font-medium">ועוד {unstaffedUpcoming.length - 5} משמרות…</li>
+                )}
+              </ul>
+            )}
+          </div>
+        </div>
+      </section>
 
       {/* Header & Actions */}
       <div className="flex flex-wrap items-center justify-between gap-4 bg-white p-5 rounded-xl border border-slate-200 shadow-sm">

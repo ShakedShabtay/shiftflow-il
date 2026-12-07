@@ -27,7 +27,7 @@ async function loadAssignment(token: string) {
   return supabaseAdmin
     .from('assignments')
     .select(
-      'id, site_id, template_id, employee_id, date, planned_start, planned_end, actual_start, actual_end, checkin_latitude, checkin_longitude, checkin_distance_meters, checkout_latitude, checkout_longitude, checkout_distance_meters'
+      'id, site_id, template_id, employee_id, date, planned_start, planned_end, actual_start_at, actual_end_at, actual_start, actual_end, handover_note, checkin_latitude, checkin_longitude, checkin_distance_meters, checkout_lat, checkout_lng, checkout_latitude, checkout_longitude, checkout_distance_meters'
     )
     .eq('checkin_token', token)
     .not('employee_id', 'is', null)
@@ -79,13 +79,18 @@ export async function GET(request: Request) {
     return Response.json({ error: 'פרטי העובד או האתר אינם זמינים.' }, { status: 404 });
   }
 
+  const actualStart = assignment.actual_start_at ?? assignment.actual_start;
+  const actualEnd = assignment.actual_end_at ?? assignment.actual_end;
+  const siteManualVisible = Boolean(actualStart);
+
   return Response.json({
     assignment: {
       date: assignment.date,
       planned_start: assignment.planned_start,
       planned_end: assignment.planned_end,
-      actual_start: assignment.actual_start,
-      actual_end: assignment.actual_end,
+      actual_start_at: actualStart,
+      actual_end_at: actualEnd,
+      handover_note: assignment.handover_note,
       checkin_distance_meters: assignment.checkin_distance_meters,
       checkout_distance_meters: assignment.checkout_distance_meters,
     },
@@ -94,9 +99,9 @@ export async function GET(request: Request) {
       id: site.id,
       name: site.name,
       address: site.address,
-      gate_code: site.gate_code,
-      alarm_code: site.alarm_code,
-      procedures: site.procedures,
+      gate_code: siteManualVisible ? site.gate_code : null,
+      alarm_code: siteManualVisible ? site.alarm_code : null,
+      procedures: siteManualVisible ? site.procedures : null,
       latitude: site.latitude,
       longitude: site.longitude,
       geofence_radius_meters: site.geofence_radius_meters ?? 150,
@@ -126,16 +131,20 @@ export async function POST(request: Request) {
     !('lat' in body) ||
     !isValidCoordinate(body.lat, -90, 90) ||
     !('lng' in body) ||
-    !isValidCoordinate(body.lng, -180, 180)
+    !isValidCoordinate(body.lng, -180, 180) ||
+    ('handover_note' in body &&
+      body.handover_note !== null &&
+      (typeof body.handover_note !== 'string' || body.handover_note.length > 5000))
   ) {
     return Response.json({ error: 'נתוני ההחתמה אינם תקינים.' }, { status: 400 });
   }
 
-  const { token, action, lat, lng } = body as {
+  const { token, action, lat, lng, handover_note } = body as {
     token: string;
     action: CheckinAction;
     lat: number;
     lng: number;
+    handover_note?: string | null;
   };
   const { data: assignment, error: assignmentError } = await loadAssignment(token);
   if (assignmentError) {
@@ -146,13 +155,15 @@ export async function POST(request: Request) {
     return Response.json({ error: 'המשמרת אינה קיימת או שאינה משויכת לעובד.' }, { status: 404 });
   }
 
-  if (action === 'checkin' && assignment.actual_start) {
+  const actualStart = assignment.actual_start_at ?? assignment.actual_start;
+  const actualEnd = assignment.actual_end_at ?? assignment.actual_end;
+  if (action === 'checkin' && actualStart) {
     return Response.json({ error: 'כבר קיימת החתמת כניסה למשמרת.' }, { status: 409 });
   }
-  if (action === 'checkout' && !assignment.actual_start) {
+  if (action === 'checkout' && !actualStart) {
     return Response.json({ error: 'יש להחתים כניסה לפני החתמת יציאה.' }, { status: 409 });
   }
-  if (action === 'checkout' && assignment.actual_end) {
+  if (action === 'checkout' && actualEnd) {
     return Response.json({ error: 'כבר קיימת החתמת יציאה למשמרת.' }, { status: 409 });
   }
 
@@ -195,16 +206,21 @@ export async function POST(request: Request) {
   const update =
     action === 'checkin'
       ? {
+          actual_start_at: now,
           actual_start: now,
           checkin_latitude: lat,
           checkin_longitude: lng,
           checkin_distance_meters: distance === null ? null : Math.round(distance),
         }
       : {
+          actual_end_at: now,
           actual_end: now,
+          checkout_lat: lat,
+          checkout_lng: lng,
           checkout_latitude: lat,
           checkout_longitude: lng,
           checkout_distance_meters: distance === null ? null : Math.round(distance),
+          handover_note: handover_note?.trim() || null,
         };
   let updatedId: string | null = null;
   let updateError: { message: string } | null = null;
@@ -214,6 +230,7 @@ export async function POST(request: Request) {
       .update(update)
       .eq('checkin_token', token)
       .not('employee_id', 'is', null)
+      .is('actual_start_at', null)
       .is('actual_start', null)
       .select('id')
       .maybeSingle();
@@ -225,7 +242,8 @@ export async function POST(request: Request) {
       .update(update)
       .eq('checkin_token', token)
       .not('employee_id', 'is', null)
-      .not('actual_start', 'is', null)
+      .or('actual_start_at.not.is.null,actual_start.not.is.null')
+      .is('actual_end_at', null)
       .is('actual_end', null)
       .select('id')
       .maybeSingle();

@@ -28,6 +28,8 @@ interface EmployeeSummary {
   employee: Employee;
   shifts: Assignment[];
   totalHours: number;
+  plannedHours: number;
+  actualHours: number;
   overtimeHours: number;
   shabbatHours: number;
   grossPay: number;
@@ -61,6 +63,30 @@ function formatDate(value: string): string {
 function formatTime(value: string): string {
   return new Intl.DateTimeFormat('he-IL', { hour: '2-digit', minute: '2-digit' }).format(
     new Date(value)
+  );
+}
+
+function actualStart(assignment: Assignment): string | null {
+  return assignment.actual_start_at || assignment.actual_start || null;
+}
+
+function actualEnd(assignment: Assignment): string | null {
+  return assignment.actual_end_at || assignment.actual_end || null;
+}
+
+function durationHours(start: string, end: string): number {
+  const duration = (Date.parse(end) - Date.parse(start)) / 3_600_000;
+  return Number.isFinite(duration) && duration > 0 ? duration : 0;
+}
+
+function hasActualDeviation(assignment: Assignment): boolean {
+  const start = actualStart(assignment);
+  const end = actualEnd(assignment);
+  if (!start && !end) return false;
+  if (!start || !end) return true;
+  return (
+    Math.abs(Date.parse(start) - Date.parse(assignment.planned_start)) > 5 * 60_000 ||
+    Math.abs(Date.parse(end) - Date.parse(assignment.planned_end)) > 5 * 60_000
   );
 }
 
@@ -186,6 +212,8 @@ export default function PayrollPage() {
           employee,
           shifts: [],
           totalHours: 0,
+          plannedHours: 0,
+          actualHours: 0,
           overtimeHours: 0,
           shabbatHours: 0,
           grossPay: 0,
@@ -195,6 +223,10 @@ export default function PayrollPage() {
 
       summary.shifts.push(assignment);
       summary.totalHours += payroll.total_hours;
+      summary.plannedHours += durationHours(assignment.planned_start, assignment.planned_end);
+      const start = actualStart(assignment);
+      const end = actualEnd(assignment);
+      if (start && end) summary.actualHours += durationHours(start, end);
       summary.overtimeHours += payroll.overtime_hours_total;
       summary.shabbatHours +=
         payroll.shabbat_hours_150 + payroll.shabbat_hours_175 + payroll.shabbat_hours_200;
@@ -235,18 +267,21 @@ export default function PayrollPage() {
       const next = { ...current };
       for (const assignment of summary.shifts) {
         next[assignment.id] ??= {
-          start: toLocalDateTimeInput(assignment.actual_start || assignment.planned_start),
-          end: toLocalDateTimeInput(assignment.actual_end || assignment.planned_end),
+          start: toLocalDateTimeInput(actualStart(assignment) || assignment.planned_start),
+          end: toLocalDateTimeInput(actualEnd(assignment) || assignment.planned_end),
         };
       }
       return next;
     });
   };
 
-  const handleApprovePlanned = async () => {
-    const targets = filteredAssignments.filter((assignment) => !assignment.actual_start || !assignment.actual_end);
+  const handleApproveExceptions = async () => {
+    const targets = filteredAssignments.filter(
+      (assignment) =>
+        hasActualDeviation(assignment) && !assignment.is_approved_by_manager
+    );
     if (targets.length === 0) {
-      showToast('לכל המשמרות המסוננות כבר יש דיווח שעות בפועל.');
+      showToast('כל החריגות במשמרות המסוננות כבר אושרו.');
       return;
     }
 
@@ -256,17 +291,14 @@ export default function PayrollPage() {
         targets.map((assignment) =>
           supabase
             .from('assignments')
-            .update({
-              actual_start: assignment.actual_start || assignment.planned_start,
-              actual_end: assignment.actual_end || assignment.planned_end,
-            })
+            .update({ is_approved_by_manager: true })
             .eq('id', assignment.id)
         )
       );
       const failed = results.find((result) => result.error);
       if (failed?.error) throw failed.error;
 
-      showToast(`עודכנו שעות בפועל עבור ${targets.length} משמרות.`);
+      showToast(`אושרו חריגות עבור ${targets.length} משמרות.`);
       setLoading(true);
       setReloadToken((token) => token + 1);
     } catch (error) {
@@ -294,7 +326,12 @@ export default function PayrollPage() {
     try {
       const { error } = await supabase
         .from('assignments')
-        .update({ actual_start: start.toISOString(), actual_end: end.toISOString() })
+        .update({
+          actual_start_at: start.toISOString(),
+          actual_end_at: end.toISOString(),
+          actual_start: start.toISOString(),
+          actual_end: end.toISOString(),
+        })
         .eq('id', assignmentId);
       if (error) throw error;
 
@@ -394,12 +431,12 @@ export default function PayrollPage() {
           employee.hourly_rate ?? 42,
           assignment.date,
           siteName,
-          assignment.actual_start &&
-          assignment.actual_end &&
+          actualStart(assignment) &&
+          actualEnd(assignment) &&
           assignment.checkin_latitude !== null &&
-          assignment.checkout_latitude !== null
+          (assignment.checkout_lat ?? assignment.checkout_latitude) !== null
             ? 'אומת ב-GPS'
-            : assignment.actual_start && assignment.actual_end
+            : actualStart(assignment) && actualEnd(assignment)
               ? 'שעות בפועל (ידני)'
               : 'לפי תכנון',
           payroll.total_hours,
@@ -437,7 +474,7 @@ export default function PayrollPage() {
     <section className="mx-auto max-w-7xl space-y-6" dir="rtl">
       <header className="flex flex-wrap items-start justify-between gap-4">
         <div>
-          <h1 className="text-3xl font-bold text-slate-900">דוחות שכר ונוכחות</h1>
+          <h1 className="text-3xl font-bold text-slate-900">דוחות ושכר</h1>
           <p className="mt-2 text-sm text-slate-500">
             חישוב שעות רגילות, נוספות ושבת לפי דיווחי המשמרות.
           </p>
@@ -682,16 +719,16 @@ export default function PayrollPage() {
 
       <div className="flex flex-wrap items-center justify-between gap-3">
         <p className="text-sm text-slate-500">
-          החישוב מבוסס על השעות בפועל כאשר דווחו, ועל השעות המתוכננות אחרת.
+          הסיכום מציג שעות מתוכננות מול דיווחי זמן בפועל. חישוב השכר משתמש בשעות בפועל כאשר דווחו.
         </p>
         <button
           type="button"
-          onClick={handleApprovePlanned}
+          onClick={handleApproveExceptions}
           disabled={loading || approving || filteredAssignments.length === 0}
           className="inline-flex items-center gap-2 rounded-lg border border-blue-200 bg-blue-50 px-4 py-2.5 text-sm font-semibold text-blue-800 hover:bg-blue-100 disabled:cursor-not-allowed disabled:opacity-50"
         >
           <CheckCircle className="h-4 w-4" />
-          {approving ? 'מעדכן שעות…' : 'אישור שעות מתוכננות כבפועל'}
+          {approving ? 'מאשר חריגות…' : 'אישור חריגות'}
         </button>
       </div>
 
@@ -724,7 +761,9 @@ export default function PayrollPage() {
                   >
                     <span className="font-semibold text-slate-900">{summary.employee.full_name}</span>
                     <span className="text-sm text-slate-600">{summary.shifts.length} משמרות</span>
-                    <span className="text-sm text-slate-600">{summary.totalHours.toFixed(2)} שעות</span>
+                    <span className="text-sm text-slate-600">
+                      מתוכנן {summary.plannedHours.toFixed(2)} · בפועל {summary.actualHours.toFixed(2)} שעות
+                    </span>
                     <span className="text-sm font-semibold text-emerald-700">
                       {formatCurrency(summary.grossPay)}
                     </span>
@@ -755,6 +794,8 @@ export default function PayrollPage() {
                           {summary.shifts.map((assignment) => {
                             const payroll = payrollByAssignment.get(assignment.id);
                             const actual = editActuals[assignment.id];
+                            const shiftActualStart = actualStart(assignment);
+                            const shiftActualEnd = actualEnd(assignment);
                             const siteName =
                               sites.find((site) => site.id === assignment.site_id)?.name ?? '—';
                             if (!payroll || !actual) return null;
@@ -770,21 +811,21 @@ export default function PayrollPage() {
                                   </div>
                                   <div className="text-xs text-slate-500">{siteName}</div>
                                   <span className={`mt-1 inline-block rounded-full px-2 py-0.5 text-[10px] font-semibold ${
-                                    assignment.actual_start &&
-                                    assignment.actual_end &&
+                                    shiftActualStart &&
+                                    shiftActualEnd &&
                                     assignment.checkin_latitude !== null &&
-                                    assignment.checkout_latitude !== null
+                                    (assignment.checkout_lat ?? assignment.checkout_latitude) !== null
                                       ? 'bg-emerald-100 text-emerald-800'
-                                      : assignment.actual_start && assignment.actual_end
+                                      : shiftActualStart && shiftActualEnd
                                         ? 'bg-blue-100 text-blue-800'
                                         : 'bg-slate-100 text-slate-600'
                                   }`}>
-                                    {assignment.actual_start &&
-                                    assignment.actual_end &&
+                                    {shiftActualStart &&
+                                    shiftActualEnd &&
                                     assignment.checkin_latitude !== null &&
-                                    assignment.checkout_latitude !== null
+                                    (assignment.checkout_lat ?? assignment.checkout_latitude) !== null
                                       ? 'אומת ב-GPS'
-                                      : assignment.actual_start && assignment.actual_end
+                                      : shiftActualStart && shiftActualEnd
                                         ? 'שעות בפועל (ידני)'
                                         : 'לפי תכנון'}
                                   </span>
@@ -828,6 +869,12 @@ export default function PayrollPage() {
                                     מתוכנן: {formatTime(assignment.planned_start)}–
                                     {formatTime(assignment.planned_end)}
                                   </span>
+                                  {shiftActualStart && shiftActualEnd && (
+                                    <span className="block text-xs text-slate-500">
+                                      בפועל: {formatTime(shiftActualStart)}–
+                                      {formatTime(shiftActualEnd)}
+                                    </span>
+                                  )}
                                 </td>
                                 <td className="px-3 py-3 align-top text-slate-700">
                                   {payroll.regular_hours_100.toFixed(2)} /{' '}
@@ -874,6 +921,46 @@ export default function PayrollPage() {
                                   >
                                     <Save className="h-3.5 w-3.5" />
                                     שמירה
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={async () => {
+                                      const { error } = await supabase
+                                        .from('assignments')
+                                        .update({
+                                          is_approved_by_manager: !assignment.is_approved_by_manager,
+                                        })
+                                        .eq('id', assignment.id);
+                                      if (error) {
+                                        showToast(`עדכון אישור החריגה נכשל: ${getErrorMessage(error)}`);
+                                        return;
+                                      }
+                                      setAssignments((current) =>
+                                        current.map((item) =>
+                                          item.id === assignment.id
+                                            ? {
+                                                ...item,
+                                                is_approved_by_manager:
+                                                  !assignment.is_approved_by_manager,
+                                              }
+                                            : item
+                                        )
+                                      );
+                                    }}
+                                    className={`mt-2 inline-flex items-center gap-1 rounded-md px-3 py-2 text-xs font-semibold ${
+                                      assignment.is_approved_by_manager
+                                        ? 'bg-emerald-100 text-emerald-800'
+                                        : hasActualDeviation(assignment)
+                                          ? 'border border-amber-300 bg-amber-50 text-amber-900 hover:bg-amber-100'
+                                          : 'bg-slate-100 text-slate-500'
+                                    }`}
+                                    disabled={!assignment.is_approved_by_manager && !hasActualDeviation(assignment)}
+                                  >
+                                    {assignment.is_approved_by_manager
+                                      ? 'אושר ✓'
+                                      : hasActualDeviation(assignment)
+                                        ? 'אשר חריגה'
+                                        : 'אין חריגה'}
                                   </button>
                                 </td>
                               </tr>

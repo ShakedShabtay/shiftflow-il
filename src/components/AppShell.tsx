@@ -65,11 +65,11 @@ export default function AppShell({ children }: { children: ReactNode }) {
             אילוצים וזמינות
           </Link>
           <Link
-            href="/payroll"
+            href="/reports/payroll"
             className="flex items-center gap-3 rounded-lg px-4 py-3 text-sm font-medium transition hover:bg-slate-800"
           >
             <Banknote className="h-5 w-5 text-teal-400" />
-            דוחות שכר ונוכחות
+            דוחות ושכר
           </Link>
           <Link
             href="/settings"
@@ -105,7 +105,7 @@ export default function AppShell({ children }: { children: ReactNode }) {
           { href: '/employees', label: 'עובדים', Icon: Users },
           { href: '/sites', label: 'אתרים', Icon: MapPin },
           { href: '/constraints', label: 'אילוצים', Icon: Clock },
-          { href: '/payroll', label: 'שכר', Icon: Banknote },
+          { href: '/reports/payroll', label: 'דוחות ושכר', Icon: Banknote },
           { href: '/settings', label: 'הגדרות', Icon: Settings },
         ].map(({ href, label, Icon }) => {
           const isActive = href === '/'

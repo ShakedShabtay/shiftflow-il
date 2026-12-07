@@ -119,6 +119,12 @@ export interface Assignment {
   date: string;
   planned_start: string;
   planned_end: string;
+  actual_start_at?: string | null;
+  actual_end_at?: string | null;
+  handover_note?: string | null;
+  checkout_lat?: number | null;
+  checkout_lng?: number | null;
+  is_approved_by_manager?: boolean;
   actual_start: string | null;
   actual_end: string | null;
   checkin_latitude: number | null;

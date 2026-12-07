@@ -41,8 +41,8 @@ export function calculateShiftPayroll(
   hourlyRate: number,
   specialRateDays: SpecialRateDay[] = []
 ): PayrollShiftResult {
-  const startValue = assignment.actual_start || assignment.planned_start;
-  const endValue = assignment.actual_end || assignment.planned_end;
+  const startValue = assignment.actual_start_at || assignment.actual_start || assignment.planned_start;
+  const endValue = assignment.actual_end_at || assignment.actual_end || assignment.planned_end;
   const start = new Date(startValue).getTime();
   const end = new Date(endValue).getTime();
 
