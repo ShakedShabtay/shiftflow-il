@@ -1,5 +1,6 @@
 import { createClient } from '@supabase/supabase-js';
 import { supabaseAdmin } from '@/lib/supabase-admin';
+import { getOrganizationForUser } from '@/lib/organization';
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
@@ -32,6 +33,14 @@ export async function POST(request: Request) {
   if (authError || !user) {
     return Response.json({ success: false, error: 'ההתחברות אינה תקפה.' }, { status: 401 });
   }
+  const organization = await getOrganizationForUser(user.id);
+  if (!organization.success) {
+    return Response.json(
+      { success: false, error: 'לא משויך לך ארגון. השלם תחילה את ההקמה.' },
+      { status: organization.reason === 'query_failed' ? 500 : 403 }
+    );
+  }
+  const organizationId = organization.organizationId;
 
   let body: unknown;
   try {
@@ -49,6 +58,7 @@ export async function POST(request: Request) {
       'id, site_id, template_id, employee_id, date, planned_start, status, actual_start_at, actual_start, checkin_token'
     )
     .eq('id', body.assignment_id)
+    .eq('organization_id', organizationId)
     .maybeSingle();
   if (assignmentError) {
     console.error('Failed to load late assignment for WhatsApp reminder:', assignmentError);
@@ -79,12 +89,19 @@ export async function POST(request: Request) {
       .from('employees')
       .select('full_name, phone')
       .eq('id', assignment.employee_id)
+      .eq('organization_id', organizationId)
       .maybeSingle(),
-    supabaseAdmin.from('sites').select('name').eq('id', assignment.site_id).maybeSingle(),
+    supabaseAdmin
+      .from('sites')
+      .select('name')
+      .eq('id', assignment.site_id)
+      .eq('organization_id', organizationId)
+      .maybeSingle(),
     supabaseAdmin
       .from('shift_templates')
       .select('name')
       .eq('id', assignment.template_id)
+      .eq('organization_id', organizationId)
       .maybeSingle(),
   ]);
   if (employeeError || siteError || templateError) {

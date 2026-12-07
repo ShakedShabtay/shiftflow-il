@@ -30,6 +30,7 @@ interface Reminder {
   employee_name: string;
   message: string;
   assignment_id: string;
+  organization_id: string;
 }
 
 function isReminderDue(
@@ -106,18 +107,32 @@ export async function GET(request: Request) {
   }
 
   const queryDates = getIsraelCalendarDates(Date.now());
+  const { data: organizations, error: organizationsError } = await supabaseAdmin
+    .from('organizations')
+    .select('id');
+  if (organizationsError) {
+    console.error('Failed to load organizations for scheduled reminders:', organizationsError);
+    return Response.json(
+      { success: false, error: 'לא ניתן לטעון ארגונים לתזכורות.' },
+      { status: 500 }
+    );
+  }
+
+  const allReminders: Reminder[] = [];
+  for (const { id: organizationId } of organizations ?? []) {
   const { data: assignmentData, error: assignmentsError } = await supabaseAdmin
     .from('assignments')
     .select('id, site_id, template_id, employee_id, date, planned_start')
     .not('employee_id', 'is', null)
-    .in('date', [queryDates.today, queryDates.tomorrow]);
+    .in('date', [queryDates.today, queryDates.tomorrow])
+    .eq('organization_id', organizationId);
   if (assignmentsError) {
     console.error('Failed to load assignments for WhatsApp reminders:', assignmentsError);
     return Response.json({ success: false, error: 'לא ניתן לטעון את המשמרות לתזכורת.' }, { status: 500 });
   }
 
   const assignments = (assignmentData ?? []) as ReminderAssignment[];
-  if (assignments.length === 0) return Response.json({ reminders: [] });
+  if (assignments.length === 0) continue;
 
   const employeeIds = [
     ...new Set(
@@ -129,14 +144,23 @@ export async function GET(request: Request) {
   const siteIds = [...new Set(assignments.map((assignment) => assignment.site_id))];
   const templateIds = [...new Set(assignments.map((assignment) => assignment.template_id))];
   const [employeeResult, siteResult, templateResult] = await Promise.all([
-    supabaseAdmin.from('employees').select('id, full_name, phone').in('id', employeeIds),
+    supabaseAdmin
+      .from('employees')
+      .select('id, full_name, phone')
+      .eq('organization_id', organizationId)
+      .in('id', employeeIds),
     supabaseAdmin
       .from('sites')
       .select(
         'id, name, reminder_enabled, reminder_mode, reminder_offset_minutes, reminder_fixed_time, reminder_template'
       )
+      .eq('organization_id', organizationId)
       .in('id', siteIds),
-    supabaseAdmin.from('shift_templates').select('id, name').in('id', templateIds),
+    supabaseAdmin
+      .from('shift_templates')
+      .select('id, name')
+      .eq('organization_id', organizationId)
+      .in('id', templateIds),
   ]);
   if (employeeResult.error || siteResult.error || templateResult.error) {
     console.error(
@@ -178,7 +202,7 @@ export async function GET(request: Request) {
     }
   }
 
-  if (dueAssignments.length === 0) return Response.json({ reminders: [] });
+  if (dueAssignments.length === 0) continue;
 
   const { data: loggedAssignments, error: logsError } = await supabaseAdmin
     .from('reminder_logs')
@@ -186,7 +210,8 @@ export async function GET(request: Request) {
     .in(
       'assignment_id',
       dueAssignments.map(({ assignment }) => assignment.id)
-    );
+    )
+    .eq('organization_id', organizationId);
   if (logsError) {
     console.error('Failed to load reminder logs:', logsError);
     return Response.json({ success: false, error: 'לא ניתן לבדוק תזכורות שכבר נשלחו.' }, { status: 500 });
@@ -196,7 +221,7 @@ export async function GET(request: Request) {
   const newCandidates = dueAssignments.filter(
     ({ assignment }) => !loggedIds.has(assignment.id)
   );
-  if (newCandidates.length === 0) return Response.json({ reminders: [] });
+  if (newCandidates.length === 0) continue;
 
   const missingPhones = newCandidates
     .filter(({ employee }) => !employee.phone?.trim())
@@ -232,13 +257,17 @@ export async function GET(request: Request) {
         assignment
       ),
       assignment_id: assignment.id,
+      organization_id: organizationId,
     });
   }
 
   const { data: insertedLogs, error: insertError } = await supabaseAdmin
     .from('reminder_logs')
     .upsert(
-      newCandidates.map(({ assignment }) => ({ assignment_id: assignment.id })),
+      newCandidates.map(({ assignment }) => ({
+        assignment_id: assignment.id,
+        organization_id: organizationId,
+      })),
       { onConflict: 'assignment_id', ignoreDuplicates: true }
     )
     .select('assignment_id');
@@ -250,5 +279,7 @@ export async function GET(request: Request) {
   const reminders = (insertedLogs ?? [])
     .map((row) => reminderByAssignmentId.get(row.assignment_id))
     .filter((reminder): reminder is Reminder => Boolean(reminder));
-  return Response.json({ reminders });
+  allReminders.push(...reminders);
+  }
+  return Response.json({ reminders: allReminders });
 }

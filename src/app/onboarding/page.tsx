@@ -230,7 +230,7 @@ export default function OnboardingPage() {
           </p>
         )}
         <div className="flex flex-wrap gap-3">
-          <button type="button" onClick={() => router.push('/')} className="rounded-lg bg-blue-700 px-4 py-2.5 font-semibold text-white hover:bg-blue-800">
+          <button type="button" onClick={() => router.push('/dashboard')} className="rounded-lg bg-blue-700 px-4 py-2.5 font-semibold text-white hover:bg-blue-800">
             מעבר ללוח השיבוצים
           </button>
           <Link href="/employees" className="rounded-lg border border-slate-300 px-4 py-2.5 font-semibold text-slate-700 hover:bg-slate-50">

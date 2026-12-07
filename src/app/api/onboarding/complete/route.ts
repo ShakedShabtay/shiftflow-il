@@ -145,6 +145,15 @@ export async function POST(request: Request) {
     );
   }
 
+  const { data: organizationId, error: organizationError } = await supabaseAdmin.rpc(
+    'get_or_create_organization',
+    { p_user_id: authData.user.id, p_name: input.companyName }
+  );
+  if (organizationError || typeof organizationId !== 'string') {
+    console.error('Failed to create or load onboarding organization:', organizationError);
+    return Response.json({ success: false, error: 'יצירת הארגון נכשלה.' }, { status: 500 });
+  }
+
   const { error: profileError } = await supabaseAdmin.from('organization_profiles').upsert({
     user_id: authData.user.id,
     company_name: input.companyName,
@@ -157,6 +166,7 @@ export async function POST(request: Request) {
   const { data: site, error: siteError } = await supabaseAdmin
     .from('sites')
     .insert({
+      organization_id: organizationId,
       name: input.site.name,
       client_name: input.companyName,
       address: input.site.address,
@@ -178,6 +188,7 @@ export async function POST(request: Request) {
     .from('employees')
     .insert(
       input.employees.map((employee) => ({
+        organization_id: organizationId,
         full_name: employee.full_name,
         phone: employee.phone,
         hourly_rate: employee.hourly_rate,
@@ -193,7 +204,11 @@ export async function POST(request: Request) {
     .select('id, full_name, phone');
   if (employeesError || !employees) {
     console.error('Failed to import onboarding employees:', employeesError);
-    const { error: rollbackError } = await supabaseAdmin.from('sites').delete().eq('id', site.id);
+    const { error: rollbackError } = await supabaseAdmin
+      .from('sites')
+      .delete()
+      .eq('id', site.id)
+      .eq('organization_id', organizationId);
     if (rollbackError) {
       console.error('Failed to remove onboarding site after employee import failed:', rollbackError);
     }

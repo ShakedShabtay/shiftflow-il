@@ -10,8 +10,12 @@ import {
   type Site,
 } from '@/lib/scheduler';
 
-type SwapEmployee = Omit<Employee, 'phone'> & { phone: string | null };
+type SwapEmployee = Omit<Employee, 'phone'> & {
+  phone: string | null;
+  organization_id: string;
+};
 type SwapAssignment = Assignment & {
+  organization_id: string;
   swap_status: string | null;
   actual_start_at: string | null;
 };
@@ -76,22 +80,27 @@ function addDays(date: string, days: number): string {
   return value.toISOString().slice(0, 10);
 }
 
-async function findActiveEmployee(phone: string): Promise<{
+async function findActiveEmployee(phone: string, organizationId?: string): Promise<{
   employee: SwapEmployee | null;
   error: unknown;
+  ambiguous: boolean;
 }> {
   const suffix = phoneSuffix(phone);
-  const { data, error } = await supabaseAdmin
+  let query = supabaseAdmin
     .from('employees')
     .select('*')
-    .eq('is_active', true);
-  if (error) return { employee: null, error };
-  const employee = ((data ?? []) as SwapEmployee[]).find(
+    .eq('is_active', true)
+    .not('organization_id', 'is', null);
+  if (organizationId) query = query.eq('organization_id', organizationId);
+  const { data, error } = await query;
+  if (error) return { employee: null, error, ambiguous: false };
+  const employees = ((data ?? []) as SwapEmployee[]).filter(
     (candidate) =>
       typeof candidate.phone === 'string' &&
       phoneSuffix(candidate.phone) === suffix
   );
-  return { employee: employee ?? null, error: null };
+  if (employees.length > 1) return { employee: null, error: null, ambiguous: true };
+  return { employee: employees[0] ?? null, error: null, ambiguous: false };
 }
 
 async function loadSwapContext(assignment: SwapAssignment): Promise<{
@@ -105,23 +114,34 @@ async function loadSwapContext(assignment: SwapAssignment): Promise<{
   const bounds = getWeekBounds(assignment.date);
   const [employeeResult, siteResult, templateResult, assignmentResult, constraintResult] =
     await Promise.all([
-      supabaseAdmin.from('employees').select('*'),
-      supabaseAdmin.from('sites').select('*').eq('id', assignment.site_id).maybeSingle(),
+      supabaseAdmin
+        .from('employees')
+        .select('*')
+        .eq('organization_id', assignment.organization_id),
+      supabaseAdmin
+        .from('sites')
+        .select('*')
+        .eq('id', assignment.site_id)
+        .eq('organization_id', assignment.organization_id)
+        .maybeSingle(),
       supabaseAdmin
         .from('shift_templates')
         .select('*')
         .eq('id', assignment.template_id)
+        .eq('organization_id', assignment.organization_id)
         .maybeSingle(),
       supabaseAdmin
         .from('assignments')
         .select('*')
         .gte('date', addDays(bounds.start, -1))
-        .lte('date', addDays(bounds.end, 1)),
+        .lte('date', addDays(bounds.end, 1))
+        .eq('organization_id', assignment.organization_id),
       supabaseAdmin
         .from('constraints')
         .select('*')
         .gte('date', bounds.start)
-        .lte('date', bounds.end),
+        .lte('date', bounds.end)
+        .eq('organization_id', assignment.organization_id),
     ]);
   const error =
     employeeResult.error ||
@@ -222,12 +242,14 @@ function findEligibleCandidates(
 async function setOfferStatuses(
   assignmentId: string,
   acceptedOfferId: string,
-  acceptedEmployeeId: string
+  acceptedEmployeeId: string,
+  organizationId: string
 ): Promise<{ error: unknown }> {
   const expireResult = await supabaseAdmin
     .from('shift_swap_offers')
     .update({ status: 'EXPIRED' })
     .eq('assignment_id', assignmentId)
+    .eq('organization_id', organizationId)
     .eq('status', 'PENDING')
     .neq('offered_to_employee_id', acceptedEmployeeId);
 
@@ -235,6 +257,7 @@ async function setOfferStatuses(
     .from('shift_swap_offers')
     .update({ status: 'ACCEPTED' })
     .eq('id', acceptedOfferId)
+    .eq('organization_id', organizationId)
     .eq('status', 'PENDING')
     .select('id')
     .maybeSingle();
@@ -258,6 +281,7 @@ async function handleRequest(
     .from('assignments')
     .select('*')
     .eq('employee_id', employee.id)
+    .eq('organization_id', employee.organization_id)
     .eq('status', 'PUBLISHED')
     .gte('planned_start', now.toISOString())
     .lte('planned_start', new Date(now.getTime() + 48 * 60 * 60_000).toISOString())
@@ -303,6 +327,7 @@ async function handleRequest(
     .update({ swap_status: 'REQUESTED' })
     .eq('id', assignment.id)
     .eq('employee_id', employee.id)
+    .eq('organization_id', employee.organization_id)
     .eq('status', 'PUBLISHED')
     .or('swap_status.eq.NONE,swap_status.is.null')
     .gt('planned_start', now.toISOString())
@@ -324,6 +349,7 @@ async function handleRequest(
     .upsert(
       candidates.map(({ employee: candidate }) => ({
         assignment_id: assignment.id,
+        organization_id: employee.organization_id,
         offered_to_employee_id: candidate.id,
         status: 'PENDING',
         created_at: createdAt,
@@ -336,6 +362,7 @@ async function handleRequest(
       .from('assignments')
       .update({ swap_status: 'NONE' })
       .eq('id', assignment.id)
+      .eq('organization_id', employee.organization_id)
       .eq('swap_status', 'REQUESTED');
     if (rollbackError) console.error('Failed to roll back swap request:', rollbackError);
     return Response.json({ success: false, reply: 'לא ניתן ליצור הצעות החלפה.' }, { status: 500 });
@@ -364,12 +391,14 @@ async function handleRequest(
       .from('shift_swap_offers')
       .update({ status: 'EXPIRED' })
       .eq('assignment_id', assignment.id)
+      .eq('organization_id', employee.organization_id)
       .eq('status', 'PENDING');
     if (expireError) console.error('Failed to expire undelivered shift swap offers:', expireError);
     const { error: rollbackError } = await supabaseAdmin
       .from('assignments')
       .update({ swap_status: 'NONE' })
       .eq('id', assignment.id)
+      .eq('organization_id', employee.organization_id)
       .eq('swap_status', 'REQUESTED');
     if (rollbackError) console.error('Failed to roll back failed shift swap request:', rollbackError);
     return Response.json({ success: false, reply: 'שליחת הצעות ההחלפה נכשלה.' }, { status: 502 });
@@ -390,6 +419,7 @@ async function handleAccept(
     .from('shift_swap_offers')
     .select('id, assignment_id, created_at')
     .eq('offered_to_employee_id', employee.id)
+    .eq('organization_id', employee.organization_id)
     .eq('status', 'PENDING')
     .order('created_at', { ascending: false })
     .order('id', { ascending: false })
@@ -407,6 +437,7 @@ async function handleAccept(
     .from('assignments')
     .select('*')
     .eq('id', offer.assignment_id)
+    .eq('organization_id', employee.organization_id)
     .maybeSingle();
   if (assignmentError) {
     console.error('Failed to load assignment for swap acceptance:', assignmentError);
@@ -431,6 +462,7 @@ async function handleAccept(
       .from('shift_swap_offers')
       .update({ status: 'EXPIRED' })
       .eq('id', offer.id)
+      .eq('organization_id', employee.organization_id)
       .eq('status', 'PENDING');
     if (expireError) {
       console.error('Failed to expire stale shift swap offer:', expireError);
@@ -477,6 +509,7 @@ async function handleAccept(
       .from('shift_swap_offers')
       .update({ status: 'EXPIRED' })
       .eq('id', offer.id)
+      .eq('organization_id', employee.organization_id)
       .eq('status', 'PENDING');
     if (expireError) {
       console.error('Failed to expire now-ineligible swap offer:', expireError);
@@ -489,6 +522,7 @@ async function handleAccept(
     .from('employees')
     .select('full_name, phone')
     .eq('id', assignment.employee_id)
+    .eq('organization_id', employee.organization_id)
     .maybeSingle();
   if (oldEmployeeError) {
     console.error('Failed to load original employee for swap confirmation:', oldEmployeeError);
@@ -502,6 +536,7 @@ async function handleAccept(
     .from('assignments')
     .update({ employee_id: employee.id, swap_status: 'FILLED' })
     .eq('id', assignment.id)
+    .eq('organization_id', employee.organization_id)
     .eq('employee_id', assignment.employee_id)
     .eq('status', 'PUBLISHED')
     .eq('swap_status', 'REQUESTED')
@@ -521,7 +556,8 @@ async function handleAccept(
   const { error: offersUpdateError } = await setOfferStatuses(
     assignment.id,
     offer.id,
-    employee.id
+    employee.id,
+    employee.organization_id
   );
   if (offersUpdateError) {
     console.error('Failed to update statuses for completed shift swap offers:', offersUpdateError);
@@ -591,7 +627,8 @@ export async function POST(request: Request) {
     !isRecord(body) ||
     (body.action !== 'REQUEST' && body.action !== 'ACCEPT') ||
     typeof body.phone !== 'string' ||
-    phoneSuffix(body.phone).length < 9
+    phoneSuffix(body.phone).length < 9 ||
+    (body.organization_id !== undefined && !isUuid(body.organization_id))
   ) {
     return Response.json(
       { success: false, reply: 'יש לשלוח action תקין ומספר טלפון של עובד.' },
@@ -599,10 +636,19 @@ export async function POST(request: Request) {
     );
   }
 
-  const { employee, error: employeeError } = await findActiveEmployee(body.phone);
+  const { employee, error: employeeError, ambiguous } = await findActiveEmployee(
+    body.phone,
+    typeof body.organization_id === 'string' ? body.organization_id : undefined
+  );
   if (employeeError) {
     console.error('Failed to find employee for shift swap webhook:', employeeError);
     return Response.json({ success: false, reply: 'לא ניתן לזהות את העובד כרגע.' }, { status: 500 });
+  }
+  if (ambiguous) {
+    return Response.json(
+      { success: false, reply: 'המספר משויך ליותר מארגון אחד. יש לציין organization_id בבקשה.' },
+      { status: 409 }
+    );
   }
   if (!employee) {
     return Response.json({ success: false, reply: 'מספר הטלפון לא משויך לעובד פעיל.' }, { status: 404 });

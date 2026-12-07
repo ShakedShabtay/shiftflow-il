@@ -1,5 +1,6 @@
 import { createClient } from '@supabase/supabase-js';
 import { supabaseAdmin } from '@/lib/supabase-admin';
+import { getOrganizationForUser } from '@/lib/organization';
 import {
   buildShiftTimestamps,
   checkEmployeeEligibility,
@@ -73,6 +74,14 @@ export async function POST(req: Request) {
       { status: 401 }
     );
   }
+  const organization = await getOrganizationForUser(user.id);
+  if (!organization.success) {
+    return Response.json(
+      { success: false, error: 'לא משויך לך ארגון. השלם תחילה את ההקמה.' },
+      { status: organization.reason === 'query_failed' ? 500 : 403 }
+    );
+  }
+  const organizationId = organization.organizationId;
 
   const webhookUrl = process.env.N8N_OUTBOUND_WEBHOOK_URL?.trim();
   if (!webhookUrl) {
@@ -118,6 +127,7 @@ export async function POST(req: Request) {
       .from('assignments')
       .select('*')
       .eq('id', body.assignment_id)
+      .eq('organization_id', organizationId)
       .maybeSingle();
     if (error) {
       console.error('Failed to load SOS assignment:', error);
@@ -149,8 +159,18 @@ export async function POST(req: Request) {
     { data: site, error: siteError },
     { data: template, error: templateError },
   ] = await Promise.all([
-    supabaseAdmin.from('sites').select('*').eq('id', body.site_id).single(),
-    supabaseAdmin.from('shift_templates').select('*').eq('id', body.shift_template_id).single(),
+    supabaseAdmin
+      .from('sites')
+      .select('*')
+      .eq('id', body.site_id)
+      .eq('organization_id', organizationId)
+      .single(),
+    supabaseAdmin
+      .from('shift_templates')
+      .select('*')
+      .eq('id', body.shift_template_id)
+      .eq('organization_id', organizationId)
+      .single(),
   ]);
   if (siteError && siteError.code !== 'PGRST116') {
     console.error('Failed to load SOS site or shift template:', { siteError, templateError });
@@ -211,9 +231,21 @@ export async function POST(req: Request) {
     { data: dailyAssignments, error: dailyAssignmentsError },
     { data: constraints, error: constraintsError },
   ] = await Promise.all([
-    supabaseAdmin.from('employees').select('*').eq('is_active', true),
-    supabaseAdmin.from('assignments').select('*').eq('date', scheduleDate),
-    supabaseAdmin.from('constraints').select('*').eq('date', scheduleDate),
+    supabaseAdmin
+      .from('employees')
+      .select('*')
+      .eq('is_active', true)
+      .eq('organization_id', organizationId),
+    supabaseAdmin
+      .from('assignments')
+      .select('*')
+      .eq('date', scheduleDate)
+      .eq('organization_id', organizationId),
+    supabaseAdmin
+      .from('constraints')
+      .select('*')
+      .eq('date', scheduleDate)
+      .eq('organization_id', organizationId),
   ]);
   if (
     employeesError ||
@@ -237,7 +269,8 @@ export async function POST(req: Request) {
     .from('assignments')
     .select('*')
     .gte('date', bounds.start)
-    .lte('date', bounds.end);
+    .lte('date', bounds.end)
+    .eq('organization_id', organizationId);
   if (weekError) {
     console.error('Failed to load SOS weekly assignments:', weekError);
     return Response.json(

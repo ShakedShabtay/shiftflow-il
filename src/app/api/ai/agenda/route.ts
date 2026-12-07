@@ -1,4 +1,5 @@
 import { supabaseAdmin } from '@/lib/supabase-admin';
+import { getOrganizationForUser } from '@/lib/organization';
 import { normalizeAgendaPolicy, type AgendaPolicy } from '@/lib/scheduler';
 
 type ShiftType = 'MORNING' | 'EVENING' | 'NIGHT' | 'ALL_DAY';
@@ -113,12 +114,12 @@ function parseEmployees(value: unknown): AgendaEmployee[] | null {
     : null;
 }
 
-async function authenticate(request: Request): Promise<boolean> {
+async function authenticate(request: Request): Promise<string | null> {
   const authorization = request.headers.get('authorization');
   const accessToken = authorization?.match(/^Bearer\s+(.+)$/i)?.[1];
-  if (!accessToken) return false;
+  if (!accessToken) return null;
   const { data, error } = await supabaseAdmin.auth.getUser(accessToken);
-  return !error && Boolean(data.user);
+  return !error ? data.user?.id ?? null : null;
 }
 
 async function generateJson(
@@ -341,9 +342,18 @@ function validateScheduleUpdates(
 }
 
 export async function POST(request: Request) {
-  if (!(await authenticate(request))) {
+  const userId = await authenticate(request);
+  if (!userId) {
     return Response.json({ success: false, error: 'יש להתחבר למערכת כדי להשתמש בסוכן.' }, { status: 401 });
   }
+  const organization = await getOrganizationForUser(userId);
+  if (!organization.success) {
+    return Response.json(
+      { success: false, error: 'לא משויך לך ארגון. השלם תחילה את ההקמה.' },
+      { status: organization.reason === 'query_failed' ? 500 : 403 }
+    );
+  }
+  const organizationId = organization.organizationId;
 
   let body: unknown;
   try {
@@ -365,6 +375,18 @@ export async function POST(request: Request) {
         !employees
       ) {
         return Response.json({ success: false, error: 'יש לשלוח אג׳נדה ורשימת עובדים תקינות.' }, { status: 400 });
+      }
+      const { data: tenantEmployees, error: employeeError } = await supabaseAdmin
+        .from('employees')
+        .select('id')
+        .eq('organization_id', organizationId)
+        .in('id', employees.map((employee) => employee.id));
+      if (employeeError) {
+        console.error('Failed to validate agenda employees:', employeeError);
+        return Response.json({ success: false, error: 'לא ניתן לאמת את העובדים בארגון.' }, { status: 500 });
+      }
+      if ((tenantEmployees ?? []).length !== employees.length) {
+        return Response.json({ success: false, error: 'רשימת העובדים כוללת עובד שאינו שייך לארגון.' }, { status: 403 });
       }
 
       const generated = await generateJson(
@@ -389,6 +411,42 @@ export async function POST(request: Request) {
       !constraints
     ) {
       return Response.json({ success: false, error: 'פרטי בקשת העריכה או נתוני הסידור אינם תקינים.' }, { status: 400 });
+    }
+    const employeeIds = [
+      ...new Set([
+        ...employees.map((employee) => employee.id),
+        ...constraints.map((constraint) => constraint.employee_id),
+      ]),
+    ];
+    const assignmentIds = assignments.map((assignment) => assignment.id);
+    const [tenantEmployees, tenantAssignments] = await Promise.all([
+      employeeIds.length
+        ? supabaseAdmin
+            .from('employees')
+            .select('id')
+            .eq('organization_id', organizationId)
+            .in('id', employeeIds)
+        : Promise.resolve({ data: [], error: null }),
+      assignmentIds.length
+        ? supabaseAdmin
+            .from('assignments')
+            .select('id')
+            .eq('organization_id', organizationId)
+            .in('id', assignmentIds)
+        : Promise.resolve({ data: [], error: null }),
+    ]);
+    if (tenantEmployees.error || tenantAssignments.error) {
+      console.error(
+        'Failed to validate agenda schedule ownership:',
+        tenantEmployees.error ?? tenantAssignments.error
+      );
+      return Response.json({ success: false, error: 'לא ניתן לאמת את נתוני הסידור בארגון.' }, { status: 500 });
+    }
+    if (
+      (tenantEmployees.data ?? []).length !== employeeIds.length ||
+      (tenantAssignments.data ?? []).length !== assignmentIds.length
+    ) {
+      return Response.json({ success: false, error: 'הבקשה כוללת עובדים או משמרות שאינם שייכים לארגון.' }, { status: 403 });
     }
 
     const generated = await generateJson(

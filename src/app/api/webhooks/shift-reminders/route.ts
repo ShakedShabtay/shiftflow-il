@@ -60,6 +60,19 @@ export async function GET(request: Request) {
     );
   }
 
+  const { data: organizations, error: organizationsError } = await supabaseAdmin
+    .from('organizations')
+    .select('id');
+  if (organizationsError) {
+    console.error('Failed to load organizations for shift reminders:', organizationsError);
+    return Response.json(
+      { success: false, error: 'לא ניתן לטעון ארגונים לתזכורות.' },
+      { status: 500 }
+    );
+  }
+
+  let totalSent = 0;
+  for (const { id: organizationId } of organizations ?? []) {
   const now = Date.now();
   const windowStart = new Date(now + 90 * 60_000).toISOString();
   const windowEnd = new Date(now + 150 * 60_000).toISOString();
@@ -71,7 +84,8 @@ export async function GET(request: Request) {
     .eq('status', 'PUBLISHED')
     .not('employee_id', 'is', null)
     .gte('planned_start', windowStart)
-    .lte('planned_start', windowEnd);
+    .lte('planned_start', windowEnd)
+    .eq('organization_id', organizationId);
   if (assignmentsError) {
     console.error('Failed to load assignments for shift reminders:', assignmentsError);
     return Response.json(
@@ -81,7 +95,7 @@ export async function GET(request: Request) {
   }
 
   const assignments = (assignmentData ?? []) as Assignment[];
-  if (assignments.length === 0) return Response.json({ success: true, sent: 0 });
+  if (assignments.length === 0) continue;
 
   const { data: loggedAssignments, error: logsError } = await supabaseAdmin
     .from('reminder_logs')
@@ -89,7 +103,8 @@ export async function GET(request: Request) {
     .in(
       'assignment_id',
       assignments.map((assignment) => assignment.id)
-    );
+    )
+    .eq('organization_id', organizationId);
   if (logsError) {
     console.error('Failed to load shift reminder logs:', logsError);
     return Response.json(
@@ -102,15 +117,27 @@ export async function GET(request: Request) {
   const unloggedAssignments = assignments.filter(
     (assignment) => !loggedIds.has(assignment.id)
   );
-  if (unloggedAssignments.length === 0) return Response.json({ success: true, sent: 0 });
+  if (unloggedAssignments.length === 0) continue;
 
   const employeeIds = [...new Set(unloggedAssignments.map((assignment) => assignment.employee_id))];
   const siteIds = [...new Set(unloggedAssignments.map((assignment) => assignment.site_id))];
   const templateIds = [...new Set(unloggedAssignments.map((assignment) => assignment.template_id))];
   const [employeeResult, siteResult, templateResult] = await Promise.all([
-    supabaseAdmin.from('employees').select('id, full_name, phone').in('id', employeeIds),
-    supabaseAdmin.from('sites').select('id, name, gate_code').in('id', siteIds),
-    supabaseAdmin.from('shift_templates').select('id, name').in('id', templateIds),
+    supabaseAdmin
+      .from('employees')
+      .select('id, full_name, phone')
+      .eq('organization_id', organizationId)
+      .in('id', employeeIds),
+    supabaseAdmin
+      .from('sites')
+      .select('id, name, gate_code')
+      .eq('organization_id', organizationId)
+      .in('id', siteIds),
+    supabaseAdmin
+      .from('shift_templates')
+      .select('id, name')
+      .eq('organization_id', organizationId)
+      .in('id', templateIds),
   ]);
   if (employeeResult.error || siteResult.error || templateResult.error) {
     console.error(
@@ -171,7 +198,10 @@ export async function GET(request: Request) {
   const { data: insertedLogs, error: insertError } = await supabaseAdmin
     .from('reminder_logs')
     .upsert(
-      reminders.map(({ assignment }) => ({ assignment_id: assignment.id })),
+      reminders.map(({ assignment }) => ({
+        assignment_id: assignment.id,
+        organization_id: organizationId,
+      })),
       { onConflict: 'assignment_id', ignoreDuplicates: true }
     )
     .select('assignment_id');
@@ -185,7 +215,7 @@ export async function GET(request: Request) {
 
   const insertedIds = new Set((insertedLogs ?? []).map((row) => row.assignment_id));
   const unsentReminders = reminders.filter(({ assignment }) => insertedIds.has(assignment.id));
-  if (unsentReminders.length === 0) return Response.json({ success: true, sent: 0 });
+  if (unsentReminders.length === 0) continue;
 
   try {
     const response = await fetch(outboundUrl, {
@@ -205,7 +235,8 @@ export async function GET(request: Request) {
       .in(
         'assignment_id',
         unsentReminders.map(({ assignment }) => assignment.id)
-      );
+      )
+      .eq('organization_id', organizationId);
     if (deleteError) console.error('Failed to release shift reminder logs:', deleteError);
     return Response.json(
       { success: false, error: 'שליחת הודעות התזכורת נכשלה.' },
@@ -213,5 +244,8 @@ export async function GET(request: Request) {
     );
   }
 
-  return Response.json({ success: true, sent: unsentReminders.length });
+  totalSent += unsentReminders.length;
+  }
+
+  return Response.json({ success: true, sent: totalSent });
 }

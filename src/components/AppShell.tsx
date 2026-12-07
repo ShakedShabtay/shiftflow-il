@@ -12,7 +12,14 @@ export default function AppShell({ children }: { children: ReactNode }) {
   const [signingOut, setSigningOut] = useState(false);
   const [signOutError, setSignOutError] = useState<string | null>(null);
 
-  if (pathname === '/login' || pathname.startsWith('/checkin/')) return children;
+  if (
+    pathname === '/' ||
+    pathname === '/login' ||
+    pathname === '/signup' ||
+    pathname.startsWith('/checkin/')
+  ) {
+    return children;
+  }
 
   const handleSignOut = async () => {
     setSigningOut(true);
@@ -37,7 +44,7 @@ export default function AppShell({ children }: { children: ReactNode }) {
         </div>
         <nav className="flex-1 space-y-2 p-4">
           <Link
-            href="/"
+            href="/dashboard"
             className="flex items-center gap-3 rounded-lg px-4 py-3 text-sm font-medium transition hover:bg-slate-800"
           >
             <Calendar className="h-5 w-5 text-blue-400" />
@@ -101,16 +108,14 @@ export default function AppShell({ children }: { children: ReactNode }) {
         className="fixed bottom-0 inset-x-0 z-50 flex items-center justify-around overflow-x-auto border-t border-slate-200 bg-white/95 pb-[env(safe-area-inset-bottom)] backdrop-blur md:hidden"
       >
         {[
-          { href: '/', label: 'לוח', Icon: Calendar },
+          { href: '/dashboard', label: 'לוח', Icon: Calendar },
           { href: '/employees', label: 'עובדים', Icon: Users },
           { href: '/sites', label: 'אתרים', Icon: MapPin },
           { href: '/constraints', label: 'אילוצים', Icon: Clock },
           { href: '/reports/payroll', label: 'דוחות ושכר', Icon: Banknote },
           { href: '/settings', label: 'הגדרות', Icon: Settings },
         ].map(({ href, label, Icon }) => {
-          const isActive = href === '/'
-            ? pathname === '/'
-            : pathname === href || pathname.startsWith(`${href}/`);
+          const isActive = pathname === href || pathname.startsWith(`${href}/`);
           return (
             <Link
               key={href}

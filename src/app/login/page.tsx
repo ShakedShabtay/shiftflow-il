@@ -26,7 +26,7 @@ export default function LoginPage() {
         setErrorMessage('אימייל או סיסמה שגויים');
         return;
       }
-      router.replace('/');
+      router.replace('/dashboard');
       router.refresh();
     } catch {
       setErrorMessage('אימייל או סיסמה שגויים');

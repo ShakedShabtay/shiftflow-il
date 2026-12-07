@@ -1,4 +1,5 @@
 import { supabaseAdmin } from '@/lib/supabase-admin';
+import { getOrganizationForUser } from '@/lib/organization';
 import {
   autoScheduleWeek,
   type Assignment,
@@ -35,6 +36,14 @@ export async function POST(request: Request) {
   if (authError || !authData.user) {
     return Response.json({ success: false, error: 'ההתחברות אינה תקפה. התחבר מחדש.' }, { status: 401 });
   }
+  const organization = await getOrganizationForUser(authData.user.id);
+  if (!organization.success) {
+    return Response.json(
+      { success: false, error: 'לא משויך לך ארגון. השלם תחילה את ההקמה.' },
+      { status: organization.reason === 'query_failed' ? 500 : 403 }
+    );
+  }
+  const organizationId = organization.organizationId;
 
   let body: unknown;
   try {
@@ -60,15 +69,17 @@ export async function POST(request: Request) {
         .from('assignments')
         .select('*')
         .gte('date', addDays(weekStart, -1))
-        .lte('date', addDays(weekEnd, 1)),
-      supabaseAdmin.from('employees').select('*').eq('is_active', true),
-      supabaseAdmin.from('sites').select('*'),
-      supabaseAdmin.from('shift_templates').select('*'),
+        .lte('date', addDays(weekEnd, 1))
+        .eq('organization_id', organizationId),
+      supabaseAdmin.from('employees').select('*').eq('is_active', true).eq('organization_id', organizationId),
+      supabaseAdmin.from('sites').select('*').eq('organization_id', organizationId),
+      supabaseAdmin.from('shift_templates').select('*').eq('organization_id', organizationId),
       supabaseAdmin
         .from('constraints')
         .select('*')
         .gte('date', weekStart)
-        .lte('date', weekEnd),
+        .lte('date', weekEnd)
+        .eq('organization_id', organizationId),
     ]);
 
   const loadError =
@@ -106,6 +117,7 @@ export async function POST(request: Request) {
         .from('assignments')
         .update({ employee_id: update.employee_id, status: update.status })
         .eq('id', update.id)
+        .eq('organization_id', organizationId)
         .is('employee_id', null)
         .select('id')
         .maybeSingle()

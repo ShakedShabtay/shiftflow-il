@@ -1,4 +1,5 @@
 import { supabaseAdmin } from '@/lib/supabase-admin';
+import { getOrganizationForUser } from '@/lib/organization';
 import type { Assignment, Employee, Site } from '@/lib/scheduler';
 
 type ScheduleAssignment = Pick<
@@ -58,12 +59,17 @@ type PublishResult =
   | { success: true; count: number; published: number }
   | { success: false; status: number; error: string; published?: boolean };
 
-async function publishSchedule(weekStart: string, weekEnd: string): Promise<PublishResult> {
+async function publishSchedule(
+  weekStart: string,
+  weekEnd: string,
+  organizationId: string
+): Promise<PublishResult> {
   const { data: assignmentData, error: assignmentError } = await supabaseAdmin
     .from('assignments')
     .select('id, site_id, employee_id, date, planned_start, planned_end')
     .gte('date', weekStart)
-    .lte('date', weekEnd);
+    .lte('date', weekEnd)
+    .eq('organization_id', organizationId);
   if (assignmentError) {
     console.error('Failed to load assignments for schedule publication:', assignmentError);
     return { success: false, status: 500, error: 'לא ניתן לטעון את סידור העבודה.' };
@@ -85,10 +91,18 @@ async function publishSchedule(weekStart: string, weekEnd: string): Promise<Publ
   const siteIds = [...new Set(assignedAssignments.map((assignment) => assignment.site_id))];
   const [employeeResult, siteResult] = await Promise.all([
     employeeIds.length
-      ? supabaseAdmin.from('employees').select('id, full_name, phone').in('id', employeeIds)
+      ? supabaseAdmin
+          .from('employees')
+          .select('id, full_name, phone')
+          .eq('organization_id', organizationId)
+          .in('id', employeeIds)
       : Promise.resolve({ data: [], error: null }),
     siteIds.length
-      ? supabaseAdmin.from('sites').select('id, name').in('id', siteIds)
+      ? supabaseAdmin
+          .from('sites')
+          .select('id, name')
+          .eq('organization_id', organizationId)
+          .in('id', siteIds)
       : Promise.resolve({ data: [], error: null }),
   ]);
   if (employeeResult.error || siteResult.error) {
@@ -164,6 +178,7 @@ async function publishSchedule(weekStart: string, weekEnd: string): Promise<Publ
     .from('assignments')
     .update({ status: 'PUBLISHED' })
     .in('id', assignmentIds)
+    .eq('organization_id', organizationId)
     .select('id');
   if (publishError) {
     console.error('Failed to publish schedule assignments:', publishError);
@@ -254,7 +269,25 @@ export async function publishScheduleRequest(request: Request): Promise<Response
     );
   }
 
-  const result = await publishSchedule(body.weekStart, body.weekEnd);
+  const organization = await getOrganizationForUser(authData.user.id);
+  if (!organization.success) {
+    return Response.json(
+      {
+        success: false,
+        error:
+          organization.reason === 'query_failed'
+            ? 'לא ניתן לבדוק הרשאות ארגון.'
+            : 'לא משויך לך ארגון. השלם תחילה את ההקמה.',
+      },
+      { status: organization.reason === 'query_failed' ? 500 : 403 }
+    );
+  }
+
+  const result = await publishSchedule(
+    body.weekStart,
+    body.weekEnd,
+    organization.organizationId
+  );
   if (!result.success) {
     return Response.json(
       {

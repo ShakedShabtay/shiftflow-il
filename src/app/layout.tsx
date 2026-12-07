@@ -5,8 +5,8 @@ import AuthGuard from '@/components/AuthGuard';
 import './globals.css';
 
 export const metadata: Metadata = {
-  title: 'מערכת ניהול סידור עבודה ומשמרות',
-  description: 'אוטומציה לסידור עבודה, אילוצים ושכר לעובדי שטח',
+  title: 'ShiftFlow — תפעול שטח, משמרות ושכר',
+  description: 'איסוף אילוצים בוואטסאפ, סידור משמרות, נוכחות GPS ודוחות שכר לצוותי שטח.',
   manifest: '/manifest.json',
   appleWebApp: {
     capable: true,

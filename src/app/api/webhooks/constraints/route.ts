@@ -20,6 +20,13 @@ function isDate(value: unknown): value is string {
   return Number.isFinite(parsed.getTime()) && parsed.toISOString().slice(0, 10) === value;
 }
 
+function isUuid(value: unknown): value is string {
+  return (
+    typeof value === 'string' &&
+    /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(value)
+  );
+}
+
 function normalizePhone(phone: string): string {
   return phone.replace(/\D/g, '');
 }
@@ -53,7 +60,11 @@ export async function POST(request: Request) {
     return Response.json({ success: false, reply: 'גוף הבקשה חייב להיות JSON תקין.' }, { status: 400 });
   }
 
-  if (!isRecord(body) || typeof body.phone !== 'string') {
+  if (
+    !isRecord(body) ||
+    typeof body.phone !== 'string' ||
+    (body.organization_id !== undefined && !isUuid(body.organization_id))
+  ) {
     return Response.json(
       { success: false, reply: 'יש לשלוח מספר טלפון תקין.' },
       { status: 400 }
@@ -71,20 +82,37 @@ export async function POST(request: Request) {
     );
   }
 
-  const { data: employees, error: employeeError } = await supabaseAdmin
+  let employeeQuery = supabaseAdmin
     .from('employees')
-    .select('id, phone, full_name');
+    .select('id, organization_id, phone, full_name')
+    .eq('is_active', true);
+  if (typeof body.organization_id === 'string') {
+    employeeQuery = employeeQuery.eq('organization_id', body.organization_id);
+  }
+  const { data: employees, error: employeeError } = await employeeQuery;
   if (employeeError) {
     console.error('Failed to find employee for constraints webhook:', employeeError);
     return Response.json({ success: false, reply: 'לא ניתן לשמור את האילוצים כרגע.' }, { status: 500 });
   }
 
   const phoneSuffix = phoneDigits.slice(-9);
-  const employee = employees?.find(
+  const matchedEmployees = (employees ?? []).filter(
     (candidate) =>
       typeof candidate.phone === 'string' &&
       normalizePhone(candidate.phone).slice(-9) === phoneSuffix
   );
+  const matchedOrganizations = new Set(
+    matchedEmployees
+      .map((candidate) => candidate.organization_id)
+      .filter((organizationId): organizationId is string => typeof organizationId === 'string')
+  );
+  if (matchedOrganizations.size > 1 || matchedEmployees.length > 1) {
+    return Response.json(
+      { success: false, reply: 'המספר משויך ליותר מארגון אחד. יש לציין organization_id בבקשה.' },
+      { status: 409 }
+    );
+  }
+  const employee = matchedEmployees[0];
   if (!employee) {
     return Response.json(
       {
@@ -92,6 +120,12 @@ export async function POST(request: Request) {
         reply: 'מספר הטלפון שלך לא מזוהה במערכת. פנה למנהל האתר.',
       },
       { status: 404 }
+    );
+  }
+  if (typeof employee.organization_id !== 'string') {
+    return Response.json(
+      { success: false, reply: 'העובד עדיין אינו משויך לארגון פעיל.' },
+      { status: 403 }
     );
   }
 
@@ -108,6 +142,7 @@ export async function POST(request: Request) {
         'id, assignment_id, site_id, date, shift_template_id, candidate_employee_ids, candidate_phones'
       )
       .eq('status', 'OPEN')
+      .eq('organization_id', employee.organization_id)
       .order('created_at', { ascending: true });
     if (requestsError) {
       console.error('Failed to find open SOS requests:', requestsError);
@@ -250,6 +285,7 @@ export async function POST(request: Request) {
       constraints.map((constraint) => ({
         ...constraint,
         employee_id: employee.id,
+        organization_id: employee.organization_id,
         source: 'WHATSAPP',
       }))
     );

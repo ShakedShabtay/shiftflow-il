@@ -8,6 +8,8 @@ export default function AuthGuard({ children }: { children: ReactNode }) {
   const pathname = usePathname();
   const router = useRouter();
   const isPublicCheckin = pathname.startsWith('/checkin/');
+  const isPublicPage =
+    pathname === '/' || pathname === '/login' || pathname === '/signup' || isPublicCheckin;
   const [sessionChecked, setSessionChecked] = useState(false);
   const [isAuthenticated, setIsAuthenticated] = useState(false);
 
@@ -48,15 +50,17 @@ export default function AuthGuard({ children }: { children: ReactNode }) {
 
   useEffect(() => {
     if (!sessionChecked) return;
-    if (!isAuthenticated && pathname !== '/login' && !isPublicCheckin) {
+    if (!isAuthenticated && !isPublicPage) {
       router.replace('/login');
     } else if (isAuthenticated && pathname === '/login') {
-      router.replace('/');
+      router.replace('/dashboard');
+    } else if (isAuthenticated && pathname === '/signup') {
+      router.replace('/onboarding');
     }
-  }, [sessionChecked, isAuthenticated, pathname, router, isPublicCheckin]);
+  }, [sessionChecked, isAuthenticated, pathname, router, isPublicPage]);
 
   if (
-    !isPublicCheckin &&
+    !isPublicPage &&
     (!sessionChecked ||
       (!isAuthenticated && pathname !== '/login') ||
       (isAuthenticated && pathname === '/login'))

@@ -27,9 +27,10 @@ async function loadAssignment(token: string) {
   return supabaseAdmin
     .from('assignments')
     .select(
-      'id, site_id, template_id, employee_id, date, planned_start, planned_end, actual_start_at, actual_end_at, actual_start, actual_end, handover_note, checkin_latitude, checkin_longitude, checkin_distance_meters, checkout_lat, checkout_lng, checkout_latitude, checkout_longitude, checkout_distance_meters'
+      'id, organization_id, site_id, template_id, employee_id, date, planned_start, planned_end, actual_start_at, actual_end_at, actual_start, actual_end, handover_note, checkin_latitude, checkin_longitude, checkin_distance_meters, checkout_lat, checkout_lng, checkout_latitude, checkout_longitude, checkout_distance_meters'
     )
     .eq('checkin_token', token)
+    .not('organization_id', 'is', null)
     .not('employee_id', 'is', null)
     .maybeSingle();
 }
@@ -58,16 +59,19 @@ export async function GET(request: Request) {
         .from('employees')
         .select('full_name')
         .eq('id', assignment.employee_id)
+        .eq('organization_id', assignment.organization_id)
         .maybeSingle(),
       supabaseAdmin
         .from('sites')
         .select('id, name, address, gate_code, alarm_code, procedures, latitude, longitude, geofence_radius_meters')
         .eq('id', assignment.site_id)
+        .eq('organization_id', assignment.organization_id)
         .maybeSingle(),
       supabaseAdmin
         .from('shift_templates')
         .select('name')
         .eq('id', assignment.template_id)
+        .eq('organization_id', assignment.organization_id)
         .maybeSingle(),
     ]);
 
@@ -171,6 +175,7 @@ export async function POST(request: Request) {
     .from('sites')
     .select('latitude, longitude, geofence_radius_meters')
     .eq('id', assignment.site_id)
+    .eq('organization_id', assignment.organization_id)
     .maybeSingle();
   if (siteError) {
     console.error('Failed to load check-in site:', siteError);
@@ -229,6 +234,7 @@ export async function POST(request: Request) {
       .from('assignments')
       .update(update)
       .eq('checkin_token', token)
+      .eq('organization_id', assignment.organization_id)
       .not('employee_id', 'is', null)
       .is('actual_start_at', null)
       .is('actual_start', null)
@@ -241,6 +247,7 @@ export async function POST(request: Request) {
       .from('assignments')
       .update(update)
       .eq('checkin_token', token)
+      .eq('organization_id', assignment.organization_id)
       .not('employee_id', 'is', null)
       .or('actual_start_at.not.is.null,actual_start.not.is.null')
       .is('actual_end_at', null)
