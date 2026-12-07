@@ -120,6 +120,9 @@ export default function SettingsPage() {
       </form>
 
       <div className="flex flex-wrap gap-3 text-sm">
+        <Link href="/onboarding" className="rounded-lg bg-blue-700 px-4 py-2.5 font-semibold text-white hover:bg-blue-800">
+          אשף הקמה מהירה · 3 דקות
+        </Link>
         <Link href="/sites" className="text-blue-700 underline">ניהול אתרים</Link>
         <Link href="/employees" className="text-blue-700 underline">ניהול עובדים</Link>
       </div>

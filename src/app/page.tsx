@@ -91,7 +91,7 @@ export default function SchedulePage() {
   const [pulseNow, setPulseNow] = useState(0);
   const [reminderBusyIds, setReminderBusyIds] = useState<string[]>([]);
   const [selectedSlot, setSelectedSlot] = useState<Assignment | null>(null);
-  const [publishingWhatsApp, setPublishingWhatsApp] = useState(false);
+  const [publishingSchedule, setPublishingSchedule] = useState(false);
   const [busySlotIds, setBusySlotIds] = useState<string[]>([]);
   const [sosBusySlotIds, setSosBusySlotIds] = useState<string[]>([]);
   const [agendaSiteId, setAgendaSiteId] = useState('');
@@ -592,57 +592,47 @@ export default function SchedulePage() {
   };
 
   const handlePublishWeek = async () => {
-    const drafts = weekAssignments.filter((a) => a.status === 'DRAFT' && a.employee_id);
-    if (drafts.length === 0) {
-      showToast('אין משמרות טיוטה לפרסום.');
-      return;
-    }
-    await supabase
-      .from('assignments')
-      .update({ status: 'PUBLISHED' })
-      .in('id', drafts.map((d) => d.id));
-    showToast(`${drafts.length} משמרות פורסמו בהצלחה!`);
-    fetchAll();
-  };
-
-  const handlePublishWhatsApp = async () => {
-    setPublishingWhatsApp(true);
+    setPublishingSchedule(true);
     try {
-      const {
-        data: { session },
-        error: sessionError,
-      } = await supabase.auth.getSession();
+      const { data: { session }, error: sessionError } = await supabase.auth.getSession();
       if (sessionError || !session) {
         throw new Error('יש להתחבר למערכת לפני פרסום הסידור.');
       }
 
-      const response = await fetch('/api/webhooks/publish-schedule', {
+      const response = await fetch('/api/schedule/publish-notify', {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
-          Authorization: `Bearer ${session?.access_token || ''}`,
+          Authorization: `Bearer ${session.access_token}`,
         },
         body: JSON.stringify({ weekStart: weekDates[0], weekEnd: weekDates[6] }),
       });
-      const result = await response.json();
-      if (!response.ok || !result.success) {
-        throw new Error(result.error || 'שליחת הסידור נכשלה.');
+      const result: unknown = await response.json();
+      if (!isRecord(result)) throw new Error('תשובת שרת לא תקינה.');
+      if (!response.ok || result.success !== true) {
+        if (result.published === true) {
+          await fetchAll();
+          showToast(
+            typeof result.error === 'string'
+              ? result.error
+              : 'הסידור פורסם אך שליחת הודעות WhatsApp נכשלה.'
+          );
+          return;
+        }
+        throw new Error(typeof result.error === 'string' ? result.error : 'פרסום הסידור נכשל.');
       }
 
-      const count = Number(result.count ?? result.messages?.length ?? 0);
-      showToast(
-        result.mode === 'simulation'
-          ? `נוצרה תצוגה מקדימה של הסידור עבור ${count} עובדים (n8n לא מוגדר).`
-          : `הסידור נשלח ל-WhatsApp עבור ${count} עובדים.`
-      );
+      const count = typeof result.count === 'number' ? result.count : 0;
+      await fetchAll();
+      showToast(`הסידור פורסם ונשלח בוואטסאפ ל-${count} עובדים.`);
     } catch (error) {
       showToast(
-        `פרסום הסידור ב-WhatsApp נכשל: ${
+        `פרסום הסידור נכשל: ${
           error instanceof Error ? error.message : 'אירעה שגיאה לא צפויה.'
         }`
       );
     } finally {
-      setPublishingWhatsApp(false);
+      setPublishingSchedule(false);
     }
   };
 
@@ -852,6 +842,9 @@ export default function SchedulePage() {
           <div>
             <h2 className="text-lg font-bold text-blue-950">מתחילים לעבוד עם ShiftFlow</h2>
             <p className="mt-1 text-sm text-blue-900">השלימו את שלושת השלבים כדי ליצור סידור עבודה ראשון.</p>
+            <a href="/onboarding" className="mt-3 inline-flex rounded-lg bg-blue-700 px-4 py-2 text-sm font-semibold text-white hover:bg-blue-800">
+              התחילו באשף הקמה מהירה (3 דקות)
+            </a>
           </div>
           <ol className="grid grid-cols-1 gap-3 md:grid-cols-3">
             <li className={`rounded-lg border bg-white p-3 ${sites.length ? 'border-emerald-200' : 'border-blue-200'}`}>
@@ -1010,18 +1003,11 @@ export default function SchedulePage() {
           </button>
           <button
             onClick={handlePublishWeek}
-            className="flex items-center gap-2 px-4 py-2 rounded-lg bg-emerald-600 text-white hover:bg-emerald-700 text-sm font-semibold shadow-sm"
+            disabled={publishingSchedule || loading}
+            className="flex items-center gap-2 px-4 py-2 rounded-lg bg-emerald-600 text-white hover:bg-emerald-700 text-sm font-semibold shadow-sm disabled:cursor-wait disabled:opacity-60"
           >
             <CheckCircle2 className="w-4 h-4" />
-            פרסם סידור
-          </button>
-          <button
-            onClick={handlePublishWhatsApp}
-            disabled={publishingWhatsApp}
-            className="flex items-center gap-2 px-4 py-2 rounded-lg bg-green-700 text-white hover:bg-green-800 text-sm font-semibold shadow-sm disabled:cursor-not-allowed disabled:opacity-60"
-          >
-            <MessageCircle className="w-4 h-4" />
-            {publishingWhatsApp ? 'שולח סידור…' : 'פרסם סידור בוואטסאפ'}
+            {publishingSchedule ? 'מפרסם ושולח…' : 'פרסם סידור'}
           </button>
         </div>
       </div>
