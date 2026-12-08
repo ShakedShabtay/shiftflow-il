@@ -1,4 +1,5 @@
 import { supabaseAdmin } from '@/lib/supabase-admin';
+import { isWebhookRequestAuthorized } from '@/lib/webhook-auth';
 import { getIsraelCalendarDates, israelLocalDateTimeToEpochMs } from '@/lib/israeli-time';
 import type { Assignment, Employee, ShiftTemplate } from '@/lib/scheduler';
 
@@ -101,8 +102,7 @@ function renderReminder(
 }
 
 export async function GET(request: Request) {
-  const webhookSecret = process.env.WEBHOOK_SECRET;
-  if (!webhookSecret || request.headers.get('x-webhook-secret') !== webhookSecret) {
+  if (!isWebhookRequestAuthorized(request)) {
     return Response.json({ success: false, error: 'הבקשה אינה מורשית.' }, { status: 401 });
   }
 
@@ -119,7 +119,9 @@ export async function GET(request: Request) {
   }
 
   const allReminders: Reminder[] = [];
+  let failedOrganizations = 0;
   for (const { id: organizationId } of organizations ?? []) {
+    try {
   const { data: assignmentData, error: assignmentsError } = await supabaseAdmin
     .from('assignments')
     .select('id, site_id, template_id, employee_id, date, planned_start')
@@ -128,7 +130,7 @@ export async function GET(request: Request) {
     .eq('organization_id', organizationId);
   if (assignmentsError) {
     console.error('Failed to load assignments for WhatsApp reminders:', assignmentsError);
-    return Response.json({ success: false, error: 'לא ניתן לטעון את המשמרות לתזכורת.' }, { status: 500 });
+    throw assignmentsError;
   }
 
   const assignments = (assignmentData ?? []) as ReminderAssignment[];
@@ -167,7 +169,7 @@ export async function GET(request: Request) {
       'Failed to load details for WhatsApp reminders:',
       employeeResult.error ?? siteResult.error ?? templateResult.error
     );
-    return Response.json({ success: false, error: 'לא ניתן לטעון את פרטי המשמרות.' }, { status: 500 });
+    throw employeeResult.error ?? siteResult.error ?? templateResult.error;
   }
 
   const employees = (employeeResult.data ?? []) as ReminderEmployee[];
@@ -192,10 +194,7 @@ export async function GET(request: Request) {
     const shift = templateById.get(assignment.template_id);
     if (!employee || !site || !shift) {
       console.error(`Missing employee, site, or shift template for assignment ${assignment.id}.`);
-      return Response.json(
-        { success: false, error: 'נמצאה משמרת ללא פרטי עובד, אתר או תבנית.' },
-        { status: 500 }
-      );
+      throw new Error(`Missing employee, site, or shift template for assignment ${assignment.id}.`);
     }
     if (isReminderDue(assignment, site, nowMs, today, tomorrow)) {
       dueAssignments.push({ assignment, employee, site, shift });
@@ -206,15 +205,16 @@ export async function GET(request: Request) {
 
   const { data: loggedAssignments, error: logsError } = await supabaseAdmin
     .from('reminder_logs')
-    .select('assignment_id')
+    .select('assignment_id, kind')
     .in(
       'assignment_id',
       dueAssignments.map(({ assignment }) => assignment.id)
     )
+    .eq('kind', 'SCHEDULED')
     .eq('organization_id', organizationId);
   if (logsError) {
     console.error('Failed to load reminder logs:', logsError);
-    return Response.json({ success: false, error: 'לא ניתן לבדוק תזכורות שכבר נשלחו.' }, { status: 500 });
+    throw logsError;
   }
 
   const loggedIds = new Set((loggedAssignments ?? []).map((row) => row.assignment_id));
@@ -228,23 +228,14 @@ export async function GET(request: Request) {
     .map(({ employee }) => employee.full_name);
   if (missingPhones.length > 0) {
     console.error('Cannot send shift reminders because phone numbers are missing:', missingPhones);
-    return Response.json(
-      {
-        success: false,
-        error: `חסר מספר טלפון לעובדים: ${missingPhones.join(', ')}`,
-      },
-      { status: 422 }
-    );
+    throw new Error(`Missing phone numbers for employees: ${missingPhones.join(', ')}`);
   }
 
   const reminderByAssignmentId = new Map<string, Reminder>();
   for (const { assignment, employee, site, shift } of newCandidates) {
     const phone = employee.phone?.trim();
     if (!phone) {
-      return Response.json(
-        { success: false, error: `חסר מספר טלפון לעובד ${employee.full_name}.` },
-        { status: 422 }
-      );
+      throw new Error(`Missing phone number for employee ${employee.full_name}.`);
     }
     reminderByAssignmentId.set(assignment.id, {
       phone,
@@ -267,19 +258,26 @@ export async function GET(request: Request) {
       newCandidates.map(({ assignment }) => ({
         assignment_id: assignment.id,
         organization_id: organizationId,
+        kind: 'SCHEDULED',
       })),
-      { onConflict: 'assignment_id', ignoreDuplicates: true }
+      { onConflict: 'assignment_id,kind', ignoreDuplicates: true }
     )
-    .select('assignment_id');
+    .select('assignment_id, kind');
   if (insertError) {
     console.error('Failed to record sent WhatsApp reminders:', insertError);
-    return Response.json({ success: false, error: 'לא ניתן לרשום את התזכורות שנשלחו.' }, { status: 500 });
+    throw insertError;
   }
 
   const reminders = (insertedLogs ?? [])
     .map((row) => reminderByAssignmentId.get(row.assignment_id))
     .filter((reminder): reminder is Reminder => Boolean(reminder));
   allReminders.push(...reminders);
+    } catch (error) {
+      failedOrganizations++;
+      console.error(`Failed to process scheduled reminders for organization ${organizationId}:`, error);
+    }
   }
-  return Response.json({ reminders: allReminders });
+  return Response.json(
+    { success: failedOrganizations === 0, reminders: allReminders, failedOrganizations }
+  );
 }

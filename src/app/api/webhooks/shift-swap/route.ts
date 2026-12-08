@@ -1,4 +1,5 @@
 import { supabaseAdmin } from '@/lib/supabase-admin';
+import { isWebhookRequestAuthorized } from '@/lib/webhook-auth';
 import {
   checkEmployeeEligibility,
   getShiftCategory,
@@ -90,15 +91,12 @@ async function findActiveEmployee(phone: string, organizationId?: string): Promi
     .from('employees')
     .select('*')
     .eq('is_active', true)
-    .not('organization_id', 'is', null);
+    .not('organization_id', 'is', null)
+    .eq('phone_last9', suffix);
   if (organizationId) query = query.eq('organization_id', organizationId);
   const { data, error } = await query;
   if (error) return { employee: null, error, ambiguous: false };
-  const employees = ((data ?? []) as SwapEmployee[]).filter(
-    (candidate) =>
-      typeof candidate.phone === 'string' &&
-      phoneSuffix(candidate.phone) === suffix
-  );
+  const employees = (data ?? []) as SwapEmployee[];
   if (employees.length > 1) return { employee: null, error: null, ambiguous: true };
   return { employee: employees[0] ?? null, error: null, ambiguous: false };
 }
@@ -607,8 +605,7 @@ async function handleAccept(
 }
 
 export async function POST(request: Request) {
-  const webhookSecret = process.env.WEBHOOK_SECRET;
-  if (!webhookSecret || request.headers.get('x-webhook-secret') !== webhookSecret) {
+  if (!isWebhookRequestAuthorized(request)) {
     return Response.json({ success: false, reply: 'הבקשה אינה מורשית.' }, { status: 401 });
   }
 
@@ -664,10 +661,7 @@ export async function POST(request: Request) {
       : typeof body.message === 'string'
         ? body.message
         : '';
-  if (
-    incomingText &&
-    !/^(?:1|מאשר|מאשרת|מאשרים)[.! ]*$/u.test(incomingText.trim())
-  ) {
+  if (!/^(?:1|מאשר|מאשרת|מאשרים)[.! ]*$/u.test(incomingText)) {
     return Response.json({ success: false, reply: 'כדי לאשר החלפה יש להשיב 1 או „מאשר”.' }, { status: 400 });
   }
   return handleAccept(employee, outboundUrl);

@@ -189,11 +189,21 @@ export default function PayrollPage() {
   const payrollByAssignment = useMemo(() => {
     const payrolls = new Map<string, PayrollShiftResult>();
     for (const assignment of filteredAssignments) {
+      if (!assignment.employee_id) continue;
+      if (!actualStart(assignment) && !assignment.is_approved_by_manager) continue;
       const employee = employees.find((candidate) => candidate.id === assignment.employee_id);
-      payrolls.set(
-        assignment.id,
-        calculateShiftPayroll(assignment, employee?.hourly_rate ?? 42, specialRateDays)
-      );
+      if (!employee) {
+        console.error(`Employee missing for payroll assignment ${assignment.id}.`);
+        continue;
+      }
+      try {
+        payrolls.set(
+          assignment.id,
+          calculateShiftPayroll(assignment, employee.hourly_rate, specialRateDays)
+        );
+      } catch (error) {
+        console.error(`Failed to calculate payroll for assignment ${assignment.id}:`, error);
+      }
     }
     return payrolls;
   }, [filteredAssignments, employees, specialRateDays]);
@@ -428,7 +438,7 @@ export default function PayrollPage() {
       return [
         [
           employee.full_name,
-          employee.hourly_rate ?? 42,
+          employee.hourly_rate,
           assignment.date,
           siteName,
           actualStart(assignment) &&

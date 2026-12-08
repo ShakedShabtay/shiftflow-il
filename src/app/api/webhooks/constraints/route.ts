@@ -1,4 +1,5 @@
 import { supabaseAdmin } from '@/lib/supabase-admin';
+import { isWebhookRequestAuthorized } from '@/lib/webhook-auth';
 
 type ShiftType = 'MORNING' | 'EVENING' | 'NIGHT' | 'ALL_DAY';
 type ConstraintStatus = 'UNAVAILABLE' | 'PREFERRED';
@@ -47,9 +48,10 @@ const shiftLabels: Record<ShiftType, string> = {
   ALL_DAY: 'כל היום',
 };
 
+const CLAIM_RE = /^\s*(?:אני|לוקח|לוקחת|מאשר|מאשרת|כן)[.! ]*$/u;
+
 export async function POST(request: Request) {
-  const webhookSecret = process.env.WEBHOOK_SECRET;
-  if (!webhookSecret || request.headers.get('x-webhook-secret') !== webhookSecret) {
+  if (!isWebhookRequestAuthorized(request)) {
     return Response.json({ success: false, reply: 'הבקשה אינה מורשית.' }, { status: 401 });
   }
 
@@ -82,10 +84,12 @@ export async function POST(request: Request) {
     );
   }
 
+  const phoneSuffix = phoneDigits.slice(-9);
   let employeeQuery = supabaseAdmin
     .from('employees')
     .select('id, organization_id, phone, full_name')
-    .eq('is_active', true);
+    .eq('is_active', true)
+    .eq('phone_last9', phoneSuffix);
   if (typeof body.organization_id === 'string') {
     employeeQuery = employeeQuery.eq('organization_id', body.organization_id);
   }
@@ -95,12 +99,7 @@ export async function POST(request: Request) {
     return Response.json({ success: false, reply: 'לא ניתן לשמור את האילוצים כרגע.' }, { status: 500 });
   }
 
-  const phoneSuffix = phoneDigits.slice(-9);
-  const matchedEmployees = (employees ?? []).filter(
-    (candidate) =>
-      typeof candidate.phone === 'string' &&
-      normalizePhone(candidate.phone).slice(-9) === phoneSuffix
-  );
+  const matchedEmployees = employees ?? [];
   const matchedOrganizations = new Set(
     matchedEmployees
       .map((candidate) => candidate.organization_id)
@@ -135,7 +134,7 @@ export async function POST(request: Request) {
       : typeof body.message === 'string'
         ? body.message
         : '';
-  if (/(אני|לוקח|מאשר|כן)/.test(incomingText)) {
+  if (CLAIM_RE.test(incomingText)) {
     const { data: openRequests, error: requestsError } = await supabaseAdmin
       .from('sos_requests')
       .select(
@@ -196,54 +195,46 @@ export async function POST(request: Request) {
           { status: 500 }
         );
       }
-      if (claimed !== true) {
-        return Response.json(
-          { success: false, reply: 'המשמרת כבר נתפסה או שאינך מועמד למשמרת זו.' },
-          { status: 409 }
-        );
-      }
+      if (claimed === true) {
+        const candidateIds = Array.isArray(matchedRequest.candidate_employee_ids)
+          ? matchedRequest.candidate_employee_ids
+          : [];
+        const candidatePhones = Array.isArray(matchedRequest.candidate_phones)
+          ? matchedRequest.candidate_phones
+          : [];
+        const outboundUrl = process.env.N8N_OUTBOUND_WEBHOOK_URL?.trim();
+        const cancellationMessages = candidatePhones.flatMap((candidatePhone, index) => {
+          const candidateId = candidateIds[index];
+          if (typeof candidatePhone !== 'string' || candidateId === employee.id) {
+            return [];
+          }
+          return [{
+            phone: candidatePhone,
+            message: 'המשמרת כבר נתפסה, תודה!',
+          }];
+        });
 
-      const candidateIds = Array.isArray(matchedRequest.candidate_employee_ids)
-        ? matchedRequest.candidate_employee_ids
-        : [];
-      const candidatePhones = Array.isArray(matchedRequest.candidate_phones)
-        ? matchedRequest.candidate_phones
-        : [];
-      const outboundUrl = process.env.N8N_OUTBOUND_WEBHOOK_URL?.trim();
-      const cancellationMessages = candidatePhones.flatMap((candidatePhone, index) => {
-        const candidateId = candidateIds[index];
-        if (
-          typeof candidatePhone !== 'string' ||
-          candidateId === employee.id
-        ) {
-          return [];
+        if (outboundUrl && cancellationMessages.length > 0) {
+          try {
+            const response = await fetch(outboundUrl, {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify(cancellationMessages),
+              signal: AbortSignal.timeout(15_000),
+            });
+            if (!response.ok) throw new Error(`n8n returned HTTP ${response.status}`);
+          } catch (error) {
+            console.error('Failed to send SOS cancellation messages:', error);
+          }
+        } else if (cancellationMessages.length > 0) {
+          console.error('N8N_OUTBOUND_WEBHOOK_URL is not configured; SOS cancellations were not sent.');
         }
-        return [{
-          phone: candidatePhone,
-          message: 'המשמרת כבר נתפסה, תודה!',
-        }];
-      });
 
-      if (outboundUrl && cancellationMessages.length > 0) {
-        try {
-          const response = await fetch(outboundUrl, {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify(cancellationMessages),
-            signal: AbortSignal.timeout(15_000),
-          });
-          if (!response.ok) throw new Error(`n8n returned HTTP ${response.status}`);
-        } catch (error) {
-          console.error('Failed to send SOS cancellation messages:', error);
-        }
-      } else if (cancellationMessages.length > 0) {
-        console.error('N8N_OUTBOUND_WEBHOOK_URL is not configured; SOS cancellations were not sent.');
+        return Response.json({
+          success: true,
+          reply: `שלום ${employee.full_name}, המשמרת שלך. שובצת אליה בהצלחה.`,
+        });
       }
-
-      return Response.json({
-        success: true,
-        reply: `שלום ${employee.full_name}, המשמרת שלך. שובצת אליה בהצלחה.`,
-      });
     }
   }
 

@@ -1,3 +1,5 @@
+import { israelLocalDateTimeToEpochMs } from '@/lib/israeli-time';
+
 export interface AgendaPolicy {
   balanceHoursWeight: number;
   avoidOvertimeWeight: number;
@@ -138,20 +140,22 @@ export interface Assignment {
 }
 
 export function buildShiftTimestamps(dateStr: string, startTime: string, endTime: string) {
-  const [sh, sm] = startTime.split(':').map(Number);
-  const [eh, em] = endTime.split(':').map(Number);
+  const startMinutes = Number(startTime.slice(0, 2)) * 60 + Number(startTime.slice(3, 5));
+  const endMinutes = Number(endTime.slice(0, 2)) * 60 + Number(endTime.slice(3, 5));
+  const endDate = new Date(`${dateStr}T00:00:00.000Z`);
+  if (endMinutes <= startMinutes) endDate.setUTCDate(endDate.getUTCDate() + 1);
 
-  const pad = (n: number) => String(n).padStart(2, '0');
-  const start = new Date(`${dateStr}T${pad(sh)}:${pad(sm)}:00`);
-  const end = new Date(`${dateStr}T${pad(eh)}:${pad(em)}:00`);
-
-  if (eh * 60 + em <= sh * 60 + sm) {
-    end.setDate(end.getDate() + 1);
+  const startMs = israelLocalDateTimeToEpochMs(dateStr, startTime.slice(0, 5));
+  const endMs = israelLocalDateTimeToEpochMs(
+    endDate.toISOString().slice(0, 10),
+    endTime.slice(0, 5)
+  );
+  if (startMs === null || endMs === null) {
+    throw new RangeError('Invalid Israeli local shift date or time.');
   }
-
   return {
-    planned_start: start.toISOString(),
-    planned_end: end.toISOString(),
+    planned_start: new Date(startMs).toISOString(),
+    planned_end: new Date(endMs).toISOString(),
   };
 }
 
@@ -352,7 +356,14 @@ export function autoScheduleWeek(
         );
         const weeklyLimit = Math.min(
           policy.maxWeeklyHours || 42,
-          emp.max_weekly_hours || 42
+          emp.max_weekly_hours ?? 42
+        );
+        const preferredByConstraint = constraints.some(
+          (constraint) =>
+            constraint.employee_id === emp.id &&
+            constraint.date === slot.date &&
+            constraint.status === 'PREFERRED' &&
+            (constraint.shift_type === 'ALL_DAY' || constraint.shift_type === category)
         );
         const projectedHours = currentHours + shiftDuration;
         return {
@@ -362,6 +373,8 @@ export function autoScheduleWeek(
           currentHours,
           weeklyLimit,
           projectedHours,
+          isPreferred:
+            preferredByConstraint || policy.preferredEmployeeIds.includes(emp.id),
         };
       })
       .filter(
@@ -380,6 +393,7 @@ export function autoScheduleWeek(
 
     candidates.sort(
       (a, b) =>
+        Number(b.isPreferred) - Number(a.isPreferred) ||
         a.currentHours - b.currentHours ||
         a.emp.full_name.localeCompare(b.emp.full_name, 'he') ||
         a.emp.id.localeCompare(b.emp.id)

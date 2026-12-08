@@ -6,6 +6,7 @@ import {
   checkEmployeeEligibility,
   getShiftCategory,
   getWeeklyHours,
+  normalizeAgendaPolicy,
   type Assignment,
   type Constraint,
   type Employee,
@@ -47,6 +48,12 @@ function getWeekBounds(date: string): { start: string; end: string } {
     start: start.toISOString().slice(0, 10),
     end: end.toISOString().slice(0, 10),
   };
+}
+
+function addDays(date: string, days: number): string {
+  const value = new Date(`${date}T00:00:00.000Z`);
+  value.setUTCDate(value.getUTCDate() + days);
+  return value.toISOString().slice(0, 10);
 }
 
 export async function POST(req: Request) {
@@ -222,6 +229,8 @@ export async function POST(req: Request) {
   const shiftTemplateId = body.shift_template_id;
   const typedSite = site as Site;
   const typedTemplate = template as ShiftTemplate;
+  const queryStartDate = addDays(scheduleDate, -1);
+  const queryEndDate = addDays(scheduleDate, 1);
   const plannedTimes = assignment
     ? { planned_start: assignment.planned_start, planned_end: assignment.planned_end }
     : buildShiftTimestamps(scheduleDate, typedTemplate.start_time, typedTemplate.end_time);
@@ -239,7 +248,8 @@ export async function POST(req: Request) {
     supabaseAdmin
       .from('assignments')
       .select('*')
-      .eq('date', scheduleDate)
+      .gte('date', queryStartDate)
+      .lte('date', queryEndDate)
       .eq('organization_id', organizationId),
     supabaseAdmin
       .from('constraints')
@@ -283,12 +293,19 @@ export async function POST(req: Request) {
   const typedConstraints = (constraints ?? []) as Constraint[];
   const typedWeekAssignments = (weekAssignments ?? []) as Assignment[];
   const shiftCategory = getShiftCategory(typedTemplate.start_time);
+  const agendaPolicy = normalizeAgendaPolicy(typedSite.agenda_policy);
+  const shiftDurationHours =
+    (Date.parse(plannedTimes.planned_end) - Date.parse(plannedTimes.planned_start)) / 3_600_000;
   const candidates = (employees ?? [])
     .filter((employee) => {
       const typedEmployee = employee as Employee;
       if (!typedEmployee.phone || normalizePhone(typedEmployee.phone).length < 9) return false;
-      if (typedDailyAssignments.some((item) => item.employee_id === typedEmployee.id)) return false;
-      return checkEmployeeEligibility(
+      if (
+        typedDailyAssignments.some(
+          (item) => item.date === scheduleDate && item.employee_id === typedEmployee.id
+        )
+      ) return false;
+      const eligibility = checkEmployeeEligibility(
         typedEmployee,
         typedSite,
         plannedTimes.planned_start,
@@ -298,7 +315,16 @@ export async function POST(req: Request) {
         typedDailyAssignments,
         typedConstraints,
         assignment?.id
-      ).eligible;
+      );
+      if (!eligibility.eligible) return false;
+      const weeklyLimit = Math.min(
+        agendaPolicy.maxWeeklyHours,
+        typedEmployee.max_weekly_hours ?? 42
+      );
+      return (
+        getWeeklyHours(typedEmployee.id, typedWeekAssignments) + shiftDurationHours <=
+        weeklyLimit
+      );
     })
     .map((employee) => {
       const typedEmployee = employee as Employee;

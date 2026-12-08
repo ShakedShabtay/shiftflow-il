@@ -7,16 +7,6 @@ interface OnboardingEmployee {
   hourly_rate: number;
 }
 
-interface LegacyEmployee {
-  id: string;
-  phone: string | null;
-  owner_id: string | null;
-  full_name: string;
-  hourly_rate: number;
-  max_weekly_hours: number;
-  is_active: boolean;
-}
-
 interface StoredEmployee {
   id: string;
   full_name: string;
@@ -51,10 +41,7 @@ function getErrorMessage(error: unknown, fallback: string): string {
 }
 
 function isMissingColumn(error: unknown): boolean {
-  return (
-    isRecord(error) &&
-    (error.code === '42703' || error.code === 'PGRST204')
-  );
+  return isRecord(error) && (error.code === '42703' || error.code === 'PGRST204');
 }
 
 function queueWhatsAppInvitations(
@@ -212,52 +199,6 @@ export async function POST(request: Request) {
       return Response.json({ error: input }, { status: 400 });
     }
 
-    const legacyEmployees: LegacyEmployee[] = [];
-    const pageSize = 500;
-    for (let offset = 0; ; offset += pageSize) {
-      const { data, error } = await supabaseAdmin
-        .from('employees')
-        .select('id, phone, owner_id, full_name, hourly_rate, max_weekly_hours, is_active')
-        .is('organization_id', null)
-        .not('phone', 'is', null)
-        .order('id')
-        .range(offset, offset + pageSize - 1);
-      if (error) {
-        console.error('Failed to load legacy employees for onboarding:', error);
-        return Response.json({ error: error.message }, { status: 500 });
-      }
-
-      const page = (data ?? []) as LegacyEmployee[];
-      legacyEmployees.push(...page);
-      if (page.length < pageSize) break;
-    }
-
-    const legacyByPhone = new Map<string, LegacyEmployee[]>();
-    for (const employee of legacyEmployees) {
-      if (!employee.phone) continue;
-      const normalizedPhone = normalizePhone(employee.phone);
-      const matches = legacyByPhone.get(normalizedPhone) ?? [];
-      matches.push(employee);
-      legacyByPhone.set(normalizedPhone, matches);
-    }
-
-    const legacyAssignments: { input: OnboardingEmployee; existing: LegacyEmployee }[] = [];
-    const newEmployees: OnboardingEmployee[] = [];
-    for (const employee of input.employees) {
-      const matches = legacyByPhone.get(normalizePhone(employee.phone)) ?? [];
-      if (matches.length > 1) {
-        return Response.json(
-          { error: `נמצאו כמה עובדים ישנים עם מספר הטלפון ${employee.phone}. יש למזג אותם לפני ההקמה.` },
-          { status: 409 }
-        );
-      }
-      if (matches.length === 1) {
-        legacyAssignments.push({ input: employee, existing: matches[0] });
-      } else {
-        newEmployees.push(employee);
-      }
-    }
-
     const { data: organizationId, error: organizationError } = await supabaseAdmin.rpc(
       'get_or_create_organization',
       { p_user_id: authData.user.id, p_name: input.companyName }
@@ -265,9 +206,25 @@ export async function POST(request: Request) {
     if (organizationError || typeof organizationId !== 'string') {
       console.error('Failed to create or load onboarding organization:', organizationError);
       return Response.json(
-        { error: organizationError?.message ?? 'יצירת הארגון לא החזירה מזהה תקין.' },
+        { error: 'לא ניתן להשלים את הקמת הארגון כרגע.' },
         { status: 500 }
       );
+    }
+
+    const { data: existingSites, error: existingSitesError } = await supabaseAdmin
+      .from('sites')
+      .select('id')
+      .eq('organization_id', organizationId)
+      .limit(1);
+    if (existingSitesError) {
+      console.error('Failed to check existing onboarding sites:', existingSitesError);
+      return Response.json(
+        { error: 'לא ניתן לבדוק את מצב ההקמה כרגע.' },
+        { status: 500 }
+      );
+    }
+    if (existingSites && existingSites.length > 0) {
+      return Response.json({ error: 'ההקמה הראשונית כבר הושלמה' }, { status: 409 });
     }
 
     let { error: profileError } = await supabaseAdmin
@@ -287,7 +244,7 @@ export async function POST(request: Request) {
     }
     if (profileError) {
       console.error('Failed to save onboarding organization profile:', profileError);
-      return Response.json({ error: profileError.message }, { status: 500 });
+      return Response.json({ error: 'לא ניתן לשמור את פרטי הארגון כרגע.' }, { status: 500 });
     }
 
     const { data: site, error: siteError } = await supabaseAdmin
@@ -310,38 +267,13 @@ export async function POST(request: Request) {
     if (siteError || !site) {
       console.error('Failed to create onboarding site:', siteError);
       return Response.json(
-        { error: siteError?.message ?? 'שמירת האתר לא החזירה רשומה.' },
+        { error: 'לא ניתן לשמור את האתר כרגע.' },
         { status: 500 }
       );
     }
 
     const insertedEmployees: StoredEmployee[] = [];
-    const updatedLegacyEmployees: LegacyEmployee[] = [];
     const rollbackEmployeeWrites = async () => {
-      const rollbackErrors: string[] = [];
-      for (const employee of [...updatedLegacyEmployees].reverse()) {
-        const { error } = await supabaseAdmin
-          .from('employees')
-          .update({
-            organization_id: null,
-            owner_id: employee.owner_id,
-            full_name: employee.full_name,
-            phone: employee.phone,
-            hourly_rate: employee.hourly_rate,
-            max_weekly_hours: employee.max_weekly_hours,
-            is_active: employee.is_active,
-          })
-          .eq('id', employee.id)
-          .eq('organization_id', organizationId);
-        if (error) {
-          console.error('Failed to restore legacy employee after onboarding failure:', {
-            employeeId: employee.id,
-            error,
-          });
-          rollbackErrors.push(error.message);
-        }
-      }
-
       if (insertedEmployees.length > 0) {
         const { error } = await supabaseAdmin
           .from('employees')
@@ -350,7 +282,6 @@ export async function POST(request: Request) {
           .eq('organization_id', organizationId);
         if (error) {
           console.error('Failed to remove partially imported onboarding employees:', error);
-          rollbackErrors.push(error.message);
         }
       }
 
@@ -361,16 +292,14 @@ export async function POST(request: Request) {
         .eq('organization_id', organizationId);
       if (rollbackSiteError) {
         console.error('Failed to remove onboarding site after employee import failed:', rollbackSiteError);
-        rollbackErrors.push(rollbackSiteError.message);
       }
-      return rollbackErrors;
     };
 
-    if (newEmployees.length > 0) {
+    if (input.employees.length > 0) {
       const { data, error } = await supabaseAdmin
         .from('employees')
         .insert(
-          newEmployees.map((employee) => ({
+          input.employees.map((employee) => ({
             owner_id: authData.user.id,
             organization_id: organizationId,
             full_name: employee.full_name,
@@ -387,62 +316,21 @@ export async function POST(request: Request) {
         )
         .select('id, full_name, phone');
       if (data) insertedEmployees.push(...(data as StoredEmployee[]));
-      if (error || !data || data.length !== newEmployees.length) {
+      if (error || !data || data.length !== input.employees.length) {
         console.error('Failed to import onboarding employees:', {
           error,
-          expected: newEmployees.length,
+          expected: input.employees.length,
           inserted: data?.length ?? 0,
         });
-        const rollbackErrors = await rollbackEmployeeWrites();
+        await rollbackEmployeeWrites();
         return Response.json(
-          {
-            error: [
-              error?.message ??
-                `נשמרו ${data?.length ?? 0} מתוך ${newEmployees.length} עובדים שנשלחו.`,
-              ...rollbackErrors.map((message) => `שגיאת ניקוי: ${message}`),
-            ].join(' '),
-          },
+          { error: 'לא ניתן לשמור את העובדים כרגע.' },
           { status: 500 }
         );
       }
     }
 
-    const savedEmployees: StoredEmployee[] = [...insertedEmployees];
-    for (const { input: employeeInput, existing } of legacyAssignments) {
-      const { data, error } = await supabaseAdmin
-        .from('employees')
-        .update({
-          owner_id: authData.user.id,
-          organization_id: organizationId,
-          full_name: employeeInput.full_name,
-          phone: existing.phone ?? employeeInput.phone,
-          hourly_rate: employeeInput.hourly_rate,
-          max_weekly_hours: 45,
-          is_active: true,
-        })
-        .eq('id', existing.id)
-        .is('organization_id', null)
-        .select('id, full_name, phone')
-        .maybeSingle();
-      if (error || !data) {
-        console.error('Failed to assign legacy employee to onboarding organization:', {
-          employeeId: existing.id,
-          error,
-        });
-        const rollbackErrors = await rollbackEmployeeWrites();
-        return Response.json(
-          {
-            error: [
-              error?.message ?? 'העובד הישן עודכן במקביל ולא ניתן לשייך אותו.',
-              ...rollbackErrors.map((message) => `שגיאת ניקוי: ${message}`),
-            ].join(' '),
-          },
-          { status: error ? 500 : 409 }
-        );
-      }
-      updatedLegacyEmployees.push(existing);
-      savedEmployees.push(data as StoredEmployee);
-    }
+    const savedEmployees = insertedEmployees;
 
     const webhookUrl = process.env.N8N_OUTBOUND_WEBHOOK_URL?.trim();
     let warning: string | null = null;
@@ -470,7 +358,7 @@ export async function POST(request: Request) {
   } catch (error) {
     console.error('Unexpected error while completing onboarding:', error);
     return Response.json(
-      { error: getErrorMessage(error, 'אירעה שגיאת שרת בעת שמירת ההקמה.') },
+      { error: 'אירעה שגיאת שרת בעת שמירת ההקמה.' },
       { status: 500 }
     );
   }

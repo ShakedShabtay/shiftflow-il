@@ -4,7 +4,7 @@ import type { Assignment, Employee, Site } from '@/lib/scheduler';
 
 type ScheduleAssignment = Pick<
   Assignment,
-  'id' | 'site_id' | 'employee_id' | 'date' | 'planned_start' | 'planned_end'
+  'id' | 'site_id' | 'employee_id' | 'date' | 'planned_start' | 'planned_end' | 'status'
 >;
 type ScheduleEmployee = Pick<Employee, 'id' | 'full_name'> & { phone: string | null };
 type ScheduleSite = Pick<Site, 'id' | 'name'>;
@@ -66,7 +66,8 @@ async function publishSchedule(
 ): Promise<PublishResult> {
   const { data: assignmentData, error: assignmentError } = await supabaseAdmin
     .from('assignments')
-    .select('id, site_id, employee_id, date, planned_start, planned_end')
+    .select('id, site_id, employee_id, date, planned_start, planned_end, status')
+    .not('employee_id', 'is', null)
     .gte('date', weekStart)
     .lte('date', weekEnd)
     .eq('organization_id', organizationId);
@@ -75,19 +76,21 @@ async function publishSchedule(
     return { success: false, status: 500, error: 'לא ניתן לטעון את סידור העבודה.' };
   }
 
-  const assignments = (assignmentData ?? []) as ScheduleAssignment[];
-  if (assignments.length === 0) {
-    return { success: false, status: 409, error: 'אין משמרות מאוישות לפרסום בטווח שנבחר.' };
+  const toPublish = ((assignmentData ?? []) as ScheduleAssignment[]).filter(
+    (assignment) => assignment.status === 'DRAFT'
+  );
+  if (toPublish.length === 0) {
+    return { success: false, status: 409, error: 'אין טיוטות חדשות לפרסום' };
   }
 
   const employeeIds = [
     ...new Set(
-      assignments
+      toPublish
         .map((assignment) => assignment.employee_id)
         .filter((employeeId): employeeId is string => Boolean(employeeId))
     ),
   ];
-  const assignedAssignments = assignments.filter((assignment) => assignment.employee_id);
+  const assignedAssignments = toPublish.filter((assignment) => assignment.employee_id);
   const siteIds = [...new Set(assignedAssignments.map((assignment) => assignment.site_id))];
   const [employeeResult, siteResult] = await Promise.all([
     employeeIds.length
@@ -147,7 +150,10 @@ async function publishSchedule(
     };
   }
 
-  const messages: PublishMessage[] = [...grouped.values()].map(({ employee, shifts }) => {
+  const buildMessage = (
+    employee: ScheduleEmployee,
+    shifts: ScheduleAssignment[]
+  ): PublishMessage => {
     shifts.sort(
       (a, b) =>
         a.date.localeCompare(b.date) ||
@@ -166,25 +172,38 @@ async function publishSchedule(
         '\n'
       )}\n\nבהצלחה!`,
     };
-  });
-
+  };
   const webhookUrl = process.env.N8N_OUTBOUND_WEBHOOK_URL?.trim();
-  if (messages.length > 0 && !webhookUrl) {
+  if (grouped.size > 0 && !webhookUrl) {
     return { success: false, status: 503, error: 'שירות שליחת WhatsApp אינו מוגדר.' };
   }
 
-  const assignmentIds = assignments.map((assignment) => assignment.id);
+  const assignmentIds = toPublish.map((assignment) => assignment.id);
   const { data: publishedAssignments, error: publishError } = await supabaseAdmin
     .from('assignments')
     .update({ status: 'PUBLISHED' })
     .in('id', assignmentIds)
     .eq('organization_id', organizationId)
+    .eq('status', 'DRAFT')
     .select('id');
   if (publishError) {
     console.error('Failed to publish schedule assignments:', publishError);
     return { success: false, status: 500, error: 'עדכון סטטוס המשמרות לפרסום נכשל.' };
   }
   const publishedCount = publishedAssignments?.length ?? 0;
+  const publishedIds = new Set((publishedAssignments ?? []).map((assignment) => assignment.id));
+  const changedAssignments = toPublish.filter((assignment) => publishedIds.has(assignment.id));
+  const changedEmployeeIds = new Set(
+    changedAssignments.map((assignment) => assignment.employee_id).filter(Boolean)
+  );
+  const changedMessages = [...grouped.values()]
+    .filter(({ employee }) => changedEmployeeIds.has(employee.id))
+    .map(({ employee }) =>
+      buildMessage(
+        employee,
+        changedAssignments.filter((assignment) => assignment.employee_id === employee.id)
+      )
+    );
   if (publishedCount !== assignmentIds.length) {
     console.error(
       `Schedule publication updated ${publishedCount} of ${assignmentIds.length} assignments.`
@@ -197,7 +216,7 @@ async function publishSchedule(
     };
   }
 
-  if (messages.length === 0) {
+  if (changedMessages.length === 0) {
     return { success: true, count: 0, published: publishedCount };
   }
   if (!webhookUrl) {
@@ -213,7 +232,7 @@ async function publishSchedule(
     const webhookResponse = await fetch(webhookUrl, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(messages),
+      body: JSON.stringify(changedMessages),
       signal: AbortSignal.timeout(15_000),
     });
     if (!webhookResponse.ok) throw new Error(`n8n returned HTTP ${webhookResponse.status}`);
@@ -227,7 +246,7 @@ async function publishSchedule(
     };
   }
 
-  return { success: true, count: messages.length, published: publishedCount };
+  return { success: true, count: changedMessages.length, published: publishedCount };
 }
 
 export async function publishScheduleRequest(request: Request): Promise<Response> {

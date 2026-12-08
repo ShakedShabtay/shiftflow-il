@@ -122,30 +122,41 @@ export default function SchedulePage() {
     const assignmentStart = startStr < operationalStart ? startStr : operationalStart;
     const assignmentEnd = endStr > operationalEnd ? endStr : operationalEnd;
     if (!background) setLoading(true);
-    const [sRes, tRes, eRes, cRes, aRes] = await Promise.all([
-      supabase.from('sites').select('*').eq('is_active', true),
-      supabase.from('shift_templates').select('*'),
-      supabase.from('employees').select('*').eq('is_active', true),
-      supabase.from('constraints').select('*').gte('date', startStr).lte('date', endStr),
-      supabase
-        .from('assignments')
-        .select('*')
-        .gte('date', assignmentStart)
-        .lte('date', assignmentEnd),
-    ]);
-    if (sRes.data) {
-      setSites(sRes.data);
+    try {
+      const [sRes, tRes, eRes, cRes, aRes] = await Promise.all([
+        supabase.from('sites').select('*').eq('is_active', true),
+        supabase.from('shift_templates').select('*'),
+        supabase.from('employees').select('*').eq('is_active', true),
+        supabase.from('constraints').select('*').gte('date', startStr).lte('date', endStr),
+        supabase
+          .from('assignments')
+          .select('*')
+          .gte('date', assignmentStart)
+          .lte('date', assignmentEnd),
+      ]);
+      const errors = [sRes.error, tRes.error, eRes.error, cRes.error, aRes.error].filter(Boolean);
+      if (errors.length > 0) {
+        console.error('Failed to fetch dashboard data:', errors);
+        setToast('טעינת נתוני לוח המשמרות נכשלה. נסה לרענן.');
+        return;
+      }
+
+      setSites(sRes.data ?? []);
       setAgendaSiteId((current) =>
-        current && sRes.data.some((site) => site.id === current)
+        current && sRes.data?.some((site) => site.id === current)
           ? current
-          : sRes.data[0]?.id ?? ''
+          : sRes.data?.[0]?.id ?? ''
       );
+      setTemplates(tRes.data ?? []);
+      setEmployees(eRes.data ?? []);
+      setConstraints(cRes.data ?? []);
+      setAssignments(aRes.data ?? []);
+    } catch (error) {
+      console.error('Failed to fetch dashboard data:', error);
+      setToast('טעינת נתוני לוח המשמרות נכשלה. נסה לרענן.');
+    } finally {
+      if (!background) setLoading(false);
     }
-    if (tRes.data) setTemplates(tRes.data);
-    if (eRes.data) setEmployees(eRes.data);
-    if (cRes.data) setConstraints(cRes.data);
-    if (aRes.data) setAssignments(aRes.data);
-    if (!background) setLoading(false);
   }, [weekOffset]);
 
   useEffect(() => {
@@ -154,18 +165,26 @@ export default function SchedulePage() {
 
   useEffect(() => {
     const timer = window.setInterval(() => setPulseNow(Date.now()), 15_000);
+    let realtimeRefresh: number | undefined;
     const channel = supabase
       .channel('operations-pulse-assignments')
       .on(
         'postgres_changes',
         { event: '*', schema: 'public', table: 'assignments' },
-        () => void fetchAll(true)
+        () => {
+          if (realtimeRefresh !== undefined) window.clearTimeout(realtimeRefresh);
+          realtimeRefresh = window.setTimeout(() => {
+            realtimeRefresh = undefined;
+            void fetchAll(true);
+          }, 800);
+        }
       )
       .subscribe();
     const refresh = window.setInterval(() => void fetchAll(true), 60_000);
     return () => {
       window.clearInterval(timer);
       window.clearInterval(refresh);
+      if (realtimeRefresh !== undefined) window.clearTimeout(realtimeRefresh);
       void supabase.removeChannel(channel);
     };
   }, [fetchAll]);
@@ -639,12 +658,17 @@ export default function SchedulePage() {
   const handleClearDrafts = async () => {
     const drafts = weekAssignments.filter((a) => a.status === 'DRAFT');
     if (drafts.length === 0) return;
-    await supabase
+    const { error } = await supabase
       .from('assignments')
       .update({ employee_id: null, status: 'OPEN_HOLE' })
-      .in('id', drafts.map((d) => d.id));
+      .in('id', drafts.map((d) => d.id))
+      .eq('status', 'DRAFT');
+    if (error) {
+      showToast(`ניקוי הטיוטות נכשל: ${error.message}`);
+      return;
+    }
     showToast('הטיוטות נוקו.');
-    fetchAll();
+    await fetchAll();
   };
 
   const handleAssignEmployee = async (slotId: string, employeeId: string | null) => {
@@ -686,6 +710,8 @@ export default function SchedulePage() {
         status: employeeId ? 'DRAFT' : 'OPEN_HOLE',
       })
       .eq('id', slotId)
+      .is('actual_start_at', null)
+      .is('actual_start', null)
       .select('id')
       .single();
     if (error) {

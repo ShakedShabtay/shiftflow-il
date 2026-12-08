@@ -1,4 +1,5 @@
 import { supabaseAdmin } from '@/lib/supabase-admin';
+import { isWebhookRequestAuthorized } from '@/lib/webhook-auth';
 
 type Assignment = {
   id: string;
@@ -20,7 +21,6 @@ type Employee = {
 type Site = {
   id: string;
   name: string;
-  gate_code: string | null;
 };
 
 type ShiftTemplate = {
@@ -47,8 +47,7 @@ function formatShiftTime(timestamp: string): string {
 }
 
 export async function GET(request: Request) {
-  const webhookSecret = process.env.WEBHOOK_SECRET;
-  if (!webhookSecret || request.headers.get('x-webhook-secret') !== webhookSecret) {
+  if (!isWebhookRequestAuthorized(request)) {
     return Response.json({ success: false, error: 'הבקשה אינה מורשית.' }, { status: 401 });
   }
 
@@ -72,7 +71,9 @@ export async function GET(request: Request) {
   }
 
   let totalSent = 0;
+  let failedOrganizations = 0;
   for (const { id: organizationId } of organizations ?? []) {
+    try {
   const now = Date.now();
   const windowStart = new Date(now + 90 * 60_000).toISOString();
   const windowEnd = new Date(now + 150 * 60_000).toISOString();
@@ -88,10 +89,7 @@ export async function GET(request: Request) {
     .eq('organization_id', organizationId);
   if (assignmentsError) {
     console.error('Failed to load assignments for shift reminders:', assignmentsError);
-    return Response.json(
-      { success: false, error: 'לא ניתן לטעון את המשמרות לתזכורת.' },
-      { status: 500 }
-    );
+    throw assignmentsError;
   }
 
   const assignments = (assignmentData ?? []) as Assignment[];
@@ -104,13 +102,11 @@ export async function GET(request: Request) {
       'assignment_id',
       assignments.map((assignment) => assignment.id)
     )
+    .eq('kind', 'T_MINUS_2H')
     .eq('organization_id', organizationId);
   if (logsError) {
     console.error('Failed to load shift reminder logs:', logsError);
-    return Response.json(
-      { success: false, error: 'לא ניתן לבדוק אילו תזכורות כבר נשלחו.' },
-      { status: 500 }
-    );
+    throw logsError;
   }
 
   const loggedIds = new Set((loggedAssignments ?? []).map((row) => row.assignment_id));
@@ -130,7 +126,7 @@ export async function GET(request: Request) {
       .in('id', employeeIds),
     supabaseAdmin
       .from('sites')
-      .select('id, name, gate_code')
+      .select('id, name')
       .eq('organization_id', organizationId)
       .in('id', siteIds),
     supabaseAdmin
@@ -144,10 +140,7 @@ export async function GET(request: Request) {
       'Failed to load details for shift reminders:',
       employeeResult.error ?? siteResult.error ?? templateResult.error
     );
-    return Response.json(
-      { success: false, error: 'לא ניתן לטעון את פרטי המשמרות.' },
-      { status: 500 }
-    );
+    throw employeeResult.error ?? siteResult.error ?? templateResult.error;
   }
 
   const employees = (employeeResult.data ?? []) as Employee[];
@@ -164,19 +157,13 @@ export async function GET(request: Request) {
     const template = templateById.get(assignment.template_id);
     if (!employee || !site || !template) {
       console.error(`Missing employee, site, or shift template for assignment ${assignment.id}.`);
-      return Response.json(
-        { success: false, error: 'נמצאה משמרת ללא פרטי עובד, אתר או תבנית.' },
-        { status: 500 }
-      );
+      throw new Error(`Missing employee, site, or shift template for assignment ${assignment.id}.`);
     }
 
     const phone = employee.phone?.trim();
     if (!phone) {
       console.error(`Missing phone number for employee ${employee.id}.`);
-      return Response.json(
-        { success: false, error: `חסר מספר טלפון לעובד ${employee.full_name}.` },
-        { status: 422 }
-      );
+      throw new Error(`Missing phone number for employee ${employee.full_name}.`);
     }
 
     const checkinUrl = new URL(`/checkin/${assignment.checkin_token}`, request.url).toString();
@@ -189,7 +176,6 @@ export async function GET(request: Request) {
         `אתר: ${site.name}`,
         `תאריך: ${formatShiftDate(assignment.date)}`,
         `שעות: ${formatShiftTime(assignment.planned_start)}–${formatShiftTime(assignment.planned_end)}`,
-        `קוד שער: ${site.gate_code?.trim() || 'לא הוגדר'}`,
         `קישור להחתמת נוכחות GPS: ${checkinUrl}`,
       ].join('\n'),
     });
@@ -201,16 +187,14 @@ export async function GET(request: Request) {
       reminders.map(({ assignment }) => ({
         assignment_id: assignment.id,
         organization_id: organizationId,
+        kind: 'T_MINUS_2H',
       })),
-      { onConflict: 'assignment_id', ignoreDuplicates: true }
+      { onConflict: 'assignment_id,kind', ignoreDuplicates: true }
     )
-    .select('assignment_id');
+    .select('assignment_id, kind');
   if (insertError) {
     console.error('Failed to reserve shift reminder logs:', insertError);
-    return Response.json(
-      { success: false, error: 'לא ניתן לרשום את התזכורות.' },
-      { status: 500 }
-    );
+    throw insertError;
   }
 
   const insertedIds = new Set((insertedLogs ?? []).map((row) => row.assignment_id));
@@ -236,16 +220,21 @@ export async function GET(request: Request) {
         'assignment_id',
         unsentReminders.map(({ assignment }) => assignment.id)
       )
-      .eq('organization_id', organizationId);
+      .eq('organization_id', organizationId)
+      .eq('kind', 'T_MINUS_2H');
     if (deleteError) console.error('Failed to release shift reminder logs:', deleteError);
-    return Response.json(
-      { success: false, error: 'שליחת הודעות התזכורת נכשלה.' },
-      { status: 502 }
-    );
+    throw error;
   }
 
   totalSent += unsentReminders.length;
+    } catch (error) {
+      failedOrganizations++;
+      console.error(`Failed to process shift reminders for organization ${organizationId}:`, error);
+    }
   }
 
-  return Response.json({ success: true, sent: totalSent });
+  return Response.json(
+    { success: failedOrganizations === 0, sent: totalSent, failedOrganizations },
+    { status: failedOrganizations > 0 ? 500 : 200 }
+  );
 }

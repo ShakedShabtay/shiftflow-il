@@ -85,7 +85,7 @@ export async function GET(request: Request) {
 
   const actualStart = assignment.actual_start_at ?? assignment.actual_start;
   const actualEnd = assignment.actual_end_at ?? assignment.actual_end;
-  const siteManualVisible = Boolean(actualStart);
+  const siteManualVisible = Boolean(actualStart) && !actualEnd;
 
   return Response.json({
     assignment: {
@@ -188,10 +188,34 @@ export async function POST(request: Request) {
     Number.isFinite(site.latitude) &&
     typeof site.longitude === 'number' &&
     Number.isFinite(site.longitude);
-  const distance =
-    hasSiteLocation
-      ? distanceMeters(lat, lng, site.latitude as number, site.longitude as number)
-      : null;
+  if (!hasSiteLocation) {
+    return Response.json({ error: 'לאתר לא הוגדר מיקום GPS' }, { status: 409 });
+  }
+
+  const nowMs = Date.now();
+  const plannedStartMs = Date.parse(assignment.planned_start);
+  const plannedEndMs = Date.parse(assignment.planned_end);
+  if (!Number.isFinite(plannedStartMs) || !Number.isFinite(plannedEndMs)) {
+    console.error('Assignment has invalid planned check-in times:', assignment.id);
+    return Response.json({ error: 'לא ניתן לאמת את חלון ההחתמה.' }, { status: 500 });
+  }
+  if (
+    action === 'checkin' &&
+    (nowMs < plannedStartMs - 30 * 60_000 || nowMs > plannedEndMs)
+  ) {
+    return Response.json(
+      { error: 'ניתן להחתים כניסה רק החל מ-30 דקות לפני תחילת המשמרת ועד לסיומה.' },
+      { status: 403 }
+    );
+  }
+  if (action === 'checkout' && nowMs > plannedEndMs + 4 * 60 * 60_000) {
+    return Response.json(
+      { error: 'חלון ההחתמה נסגר, פנה לאישור מנהל' },
+      { status: 403 }
+    );
+  }
+
+  const distance = distanceMeters(lat, lng, site.latitude, site.longitude);
   const radius =
     typeof site.geofence_radius_meters === 'number' && site.geofence_radius_meters > 0
       ? site.geofence_radius_meters
@@ -215,7 +239,7 @@ export async function POST(request: Request) {
           actual_start: now,
           checkin_latitude: lat,
           checkin_longitude: lng,
-          checkin_distance_meters: distance === null ? null : Math.round(distance),
+          checkin_distance_meters: Math.round(distance),
         }
       : {
           actual_end_at: now,
@@ -224,7 +248,7 @@ export async function POST(request: Request) {
           checkout_lng: lng,
           checkout_latitude: lat,
           checkout_longitude: lng,
-          checkout_distance_meters: distance === null ? null : Math.round(distance),
+          checkout_distance_meters: Math.round(distance),
           handover_note: handover_note?.trim() || null,
         };
   let updatedId: string | null = null;
@@ -269,6 +293,6 @@ export async function POST(request: Request) {
     success: true,
     action,
     timestamp: now,
-    distance_meters: distance === null ? null : Math.round(distance),
+    distance_meters: Math.round(distance),
   });
 }
